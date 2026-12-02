@@ -43,6 +43,15 @@ async function run({ app, win, manager, store }) {
     return opened;
   };
 
+  /** Runs fn with the window reporting itself unfocused, returning how many times it asked to flash. */
+  const withFlashSpy = async fn => {
+    let count = 0;
+    win.isFocused = () => false;
+    win.flashFrame = on => { if (on) count++; };
+    try { await fn(); } finally { delete win.isFocused; delete win.flashFrame; }
+    return count;
+  };
+
   await new Promise(r => win.webContents.once('did-finish-load', r));
   await waitFor(() => js('!!window.__asterismTest'));
   if (process.env.ASTERISM_SIZE) {
@@ -133,8 +142,13 @@ async function run({ app, win, manager, store }) {
 
     type(ids[2], 'work Update the terraform module\r');
     await waitFor(() => stateOf(ids[2]) === 'working');
-    type(ids[2], 'done\r');
-    check('Stop → ready', await waitFor(() => stateOf(ids[2]) === 'ready'), stateOf(ids[2]));
+    await sleep(500);
+    const flashes = await withFlashSpy(async () => {
+      type(ids[2], 'done\r');
+      check('Stop → ready', await waitFor(() => stateOf(ids[2]) === 'ready'), stateOf(ids[2]));
+      await sleep(6000); // past the 5s refresh
+    });
+    check('taskbar flashes once for a pane that becomes ready', flashes === 1, flashes);
     check('last reply from Stop payload', /42 tests/.test(manager.get(ids[2]).status.lastReply || ''));
 
     type(ids[3], 'echo "hello from the shell pane"; git --version\r');

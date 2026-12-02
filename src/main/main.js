@@ -181,10 +181,10 @@ function registerIpc() {
   handle('pane:prdiff', (_e, id, number) => manager.prDiff(id, number));
   handle('pane:land', (_e, id, number, headOid) => manager.landPr(id, number, headOid));
   listen('layout:order', (_e, ids) => { order = Array.isArray(ids) ? ids : []; });
-  listen('app:waiting', (_e, count, title) => {
+  listen('app:waiting', (_e, count, title, flash) => {
     if (!win) return;
     win.setTitle(title || APP_NAME);
-    if (count > 0 && !win.isFocused()) win.flashFrame(true);
+    if (flash && !win.isFocused()) win.flashFrame(true);
     if (count === 0) win.flashFrame(false);
   });
   listen('app:notify', (_e, paneId, title, body) => {

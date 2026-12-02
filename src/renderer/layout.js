@@ -141,3 +141,8 @@ export function waitingOrder(statuses) {
     .sort(([, x], [, y]) => urgency(x) - urgency(y) || x.since - y.since)
     .map(([id]) => id);
 }
+
+/** Ids of panes that started waiting, or changed what they wait for, between two id -> state maps. */
+export function newlyWaiting(prev, next) {
+  return [...next].filter(([id, state]) => prev.get(id) !== state).map(([id]) => id);
+}
