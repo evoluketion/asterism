@@ -23,6 +23,7 @@ const S = {
   panes: new Map(),     // id -> pane view
   pending: new Map(),   // id -> data that arrived before the view existed
   dead: new Set(),      // ids of closed panes; late output for them is dropped
+  waiting: new Map(),   // id -> state of each pane that needs you, as of the last update
   custom: false,        // user resized/restored a non-preset tree: add/remove panes in place
   tree: null,
   preset: 'grid',
@@ -1134,7 +1135,10 @@ function updateBar(view) {
 
 function updateWaiting() {
   const waiting = [...S.panes.values()].filter(needsYou);
-  const urgent = waiting.some(v => URGENT.has(effectiveState(v)));
+  const states = new Map(waiting.map(v => [v.id, effectiveState(v)]));
+  const flash = L.newlyWaiting(S.waiting, states).length > 0;
+  S.waiting = states;
+  const urgent = [...states.values()].some(s => URGENT.has(s));
   const btn = $('#waiting');
   btn.classList.toggle('hidden', !waiting.length);
   btn.classList.toggle('urgent', urgent);
@@ -1142,7 +1146,7 @@ function updateWaiting() {
   const reveal = $('#toolbar-reveal');
   reveal.classList.toggle('waiting', waiting.length > 0 && !urgent);
   reveal.classList.toggle('urgent', urgent);
-  api.setWaiting(waiting.length, waiting.length ? `(${waiting.length}) ${S.appName}` : S.appName);
+  api.setWaiting(waiting.length, waiting.length ? `(${waiting.length}) ${S.appName}` : S.appName, flash);
 }
 
 // ---------- Attention: sound + desktop notification ----------

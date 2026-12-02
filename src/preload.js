@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld('asterism', {
   prDiff: (id, number) => ipcRenderer.invoke('pane:prdiff', id, number),
   landPr: (id, number, headOid) => ipcRenderer.invoke('pane:land', id, number, headOid),
   setOrder: ids => ipcRenderer.send('layout:order', ids),
-  setWaiting: (count, title) => ipcRenderer.send('app:waiting', count, title),
+  setWaiting: (count, title, flash) => ipcRenderer.send('app:waiting', count, title, flash),
   notify: (paneId, title, body) => ipcRenderer.send('app:notify', paneId, title, body),
   pickDir: start => ipcRenderer.invoke('dialog:dir', start),
   saveSettings: patch => ipcRenderer.invoke('settings:save', patch),

@@ -69,3 +69,12 @@ test('waitingOrder: blocked first, then oldest', () => {
   });
   assert.deepEqual(o, ['c', 'd', 'a']);
 });
+
+test('newlyWaiting: only panes that just started waiting or changed state', () => {
+  const ready = new Map([['a', 'ready']]);
+  assert.deepEqual(L.newlyWaiting(new Map(), ready), ['a']);
+  assert.deepEqual(L.newlyWaiting(ready, new Map(ready)), []);
+  assert.deepEqual(L.newlyWaiting(ready, new Map([['a', 'ready'], ['b', 'ready']])), ['b']);
+  assert.deepEqual(L.newlyWaiting(ready, new Map([['a', 'permission']])), ['a']);
+  assert.deepEqual(L.newlyWaiting(ready, new Map()), []);
+});
