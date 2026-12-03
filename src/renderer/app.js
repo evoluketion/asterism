@@ -155,7 +155,7 @@ function attachTerminal(view) {
     <div class="pane-term"></div>
     <div class="pane-search hidden"><input placeholder="Find in scrollback  (Enter / Shift+Enter, Esc)" spellcheck="false"><span class="pane-search-count"></span></div>
     ${overlayHtml('pane-diff', '<span class="diff-sum"></span>')}
-    ${overlayHtml('pane-prs', '<span class="pr-scope"><button class="pr-scope-btn" data-scope="branch" title="Open pull requests from this pane\'s branch">This branch</button><button class="pr-scope-btn" data-scope="all" title="Every open pull request in the repo">All open</button></span>')}`);
+    ${overlayHtml('pane-prs', '<span class="pr-scope"><button class="pr-scope-btn" data-scope="all" title="Every open pull request in the repo">All open</button><button class="pr-scope-btn" data-scope="branch" title="Open pull requests from this pane\'s branch">This branch</button></span>')}`);
   const termEl = el.querySelector('.pane-term');
 
   const term = new Terminal({
@@ -177,7 +177,7 @@ function attachTerminal(view) {
 
   Object.assign(view, {
     termEl, term, fit, search, opened: false, lastCols: 0, lastRows: 0,
-    exited: false, restarting: false, prScope: 'branch',
+    exited: false, restarting: false, prScope: 'all',
     launch: { kind: snap.kind, name: snap.name, cwd: snap.cwd, args: snap.args || [] },
     renameHint: 'folder name',
     mount() { if (el.isConnected) { openTerm(view); scheduleFit(view); } },
@@ -722,7 +722,7 @@ function togglePrs(id = S.focused) {
 
 async function loadPrs(view) {
   const box = view.el.querySelector('.pane-prs');
-  const scope = view.prScope || 'branch';
+  const scope = view.prScope || 'all';
   for (const b of box.querySelectorAll('.pr-scope-btn')) b.classList.toggle('active', b.dataset.scope === scope);
   const body = box.querySelector('.ov-body');
   const token = view.prToken = (view.prToken || 0) + 1;

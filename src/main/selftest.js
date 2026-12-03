@@ -555,8 +555,11 @@ async function run({ app, win, manager, store }) {
       await js(`window.__asterismTest.togglePrs(${JSON.stringify(dId)})`);
       check('⇄ shows that a repo with no remote has no pull requests', await waitFor(() => js(`!${prs}.classList.contains('hidden') && !!${prs}.querySelector('.ov-note[data-kind="no-remote"]')`), 5000), await js(`${prs}.textContent.slice(0, 300)`));
       check('…and opening it closes the diff in that pane', await js(`${box}.classList.contains('hidden')`));
+      check('…on All open, the whole repo, first', await js(`${prs}.querySelector('.pr-scope-btn.active').dataset.scope === 'all'`));
+      await js(`${prs}.querySelector('.pr-scope-btn[data-scope="branch"]').click()`);
+      check('This branch switches the scope', await waitFor(() => js(`${prs}.querySelector('.pr-scope-btn.active').dataset.scope === 'branch' && !!${prs}.querySelector('.ov-note[data-kind="no-remote"]')`), 5000));
       await js(`${prs}.querySelector('.pr-scope-btn[data-scope="all"]').click()`);
-      check('All open switches the scope', await waitFor(() => js(`${prs}.querySelector('.pr-scope-btn.active').dataset.scope === 'all' && !!${prs}.querySelector('.ov-note[data-kind="no-remote"]')`), 5000));
+      check('…and All open switches it back', await waitFor(() => js(`${prs}.querySelector('.pr-scope-btn.active').dataset.scope === 'all' && !!${prs}.querySelector('.ov-note[data-kind="no-remote"]')`), 5000));
 
       // A canned list stands in for gh, to check the rows and the merge flow.
       const realPrs = manager.prs, realLand = manager.landPr, realPrDiff = manager.prDiff;

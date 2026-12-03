@@ -109,10 +109,10 @@ async function repoOf(cwd, { run, env }) {
 }
 
 /**
- * Open pull requests for the repo containing `cwd`: those from its current branch (`scope: 'branch'`)
- * or all of them (`scope: 'all'`).
+ * Open pull requests for the repo containing `cwd`: all of them (`scope: 'all'`) or those from its
+ * current branch (`scope: 'branch'`).
  */
-async function prsOf(cwd, { scope = 'branch', run = defaultRun, env = process.env } = {}) {
+async function prsOf(cwd, { scope = 'all', run = defaultRun, env = process.env } = {}) {
   env = ghEnv(env);
   if (!cwd) return { scope, error: true, kind: 'no-repo', message: 'The pane has no folder.' };
   const r = await repoOf(cwd, { run, env });

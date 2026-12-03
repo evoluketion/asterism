@@ -209,12 +209,12 @@ class PaneManager extends EventEmitter {
     return { ...shell.claudeEnv(), PATH: await shell.shellPath(settings.shell || shell.defaultShell()) };
   }
 
-  /** Open pull requests for the repo the pane is working in: its branch's (`scope: 'branch'`) or all of them. */
+  /** Open pull requests for the repo the pane is working in: all of them, or only its branch's (`scope: 'branch'`). */
   async prs(id, scope) {
     const pane = this.panes.get(id);
     if (!pane) return null;
     const cwd = pane.status.claudeCwd || pane.cwd;
-    return { cwd, ...await github.prsOf(cwd, { scope: scope === 'all' ? 'all' : 'branch', env: await this.ghEnv() }) };
+    return { cwd, ...await github.prsOf(cwd, { scope: scope === 'branch' ? 'branch' : 'all', env: await this.ghEnv() }) };
   }
 
   /** PR `number`'s diff, from GitHub, for the repo the pane is working in. */

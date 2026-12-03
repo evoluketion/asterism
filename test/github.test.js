@@ -104,9 +104,9 @@ test('prsOf lists the branch PRs against the resolved repo', async () => {
   assert.equal(list.opts.env.GH_PROMPT_DISABLED, '1');
 });
 
-test('prsOf with scope all lists every open PR', async () => {
+test('prsOf lists every open PR by default', async () => {
   const { run, calls } = fakeRun(repoRoutes([['gh pr list', ok([RAW_PR, { ...RAW_PR, number: 8 }])]]));
-  const d = await gh.prsOf('/w', { scope: 'all', run, env: {} });
+  const d = await gh.prsOf('/w', { run, env: {} });
   assert.equal(d.prs.length, 2);
   assert.ok(!calls.find(c => c.line.startsWith('gh pr list')).args.includes('--head'));
 });
