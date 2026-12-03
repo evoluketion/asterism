@@ -68,7 +68,7 @@ Drag dividers to resize. Zoom toggles one pane to fill the window.
   name) for the repo containing the pane's cwd, so worktrees each show their own. Read-only, refreshed on
   demand. Opens inset inside the pane; ⛶ expands it over the whole window (one at a time).
 - Pull requests: `⇄` / Ctrl+Shift+P opens a panel in the same overlay slot as the diff (one panel per pane;
-  both share `overlayHtml` / `wireOverlay`). It lists open PRs for the pane's branch or the whole repo via `gh`
+  both share `overlayHtml` / `wireOverlay`). It lists open PRs for the whole repo, or just the pane's branch, via `gh`
   (main process, `github.js`). Every call passes `-R host/owner/repo`, resolved once with `gh repo view`, so gh
   never guesses from local git state. Diff on a row shows `gh pr diff` inline through the same renderer as the git
   diff, cached per head commit. gh runs with the login-shell PATH and `GH_PROMPT_DISABLED`. A repo
