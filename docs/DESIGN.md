@@ -141,6 +141,10 @@ Save points carry a project's conversations and uncommitted code through a serve
   traffic and proves the source address, so the server lets in a machine when its Tailscale user is its own.
   Tagged machines have no user and are refused. Browsers are kept out by a required `x-asterism` header, the
   `Host` check and refusing any `Origin`.
+  With `--headless`, `main.js` replaces its own process with plain Node (`execve`) before Electron looks for a
+  display, since Electron exits without one. Windows has no `execve` but always has a display, so there it runs in
+  the same process without a window. The tray option covers closing as well as minimising, because Wayland often
+  doesn't tell an app it was minimised.
 - A pane missing from the window is carried over into the next save point. Only closing it on purpose,
   or turning its sync off, drops it.
 

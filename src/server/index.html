@@ -20,7 +20,11 @@
       <h2>Projects</h2>
       <div id="projects"></div>
     </section>
-    <footer><span id="clients"></span><span id="version"></span></footer>
+    <section>
+      <label class="check"><input type="checkbox" id="tray"> Minimise to tray</label>
+      <span class="muted">Closing or minimising this window keeps the server running in the tray. No tray icon? Open Asterism Server again to get the window back.</span>
+    </section>
+    <footer><span id="clients"></span><span><span id="version"></span> <button id="quit">Quit</button></span></footer>
   </main>
   <script type="module" src="ui.js"></script>
 </body>

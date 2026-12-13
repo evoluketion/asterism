@@ -176,7 +176,41 @@ the laptop and carry on at the desktop. Nothing has to be committed or pushed.
 3. Pick the folder to keep save points in and click **Use**. If Windows Firewall asks, allow it.
 
 Asterism Server waits until Tailscale is connected, starts by itself, and goes back to waiting if the
-connection drops. Leave it open, and stop the machine sleeping. Minimising is fine, and closing the window stops it.
+connection drops. Stop the machine sleeping, and keep the server open: closing the window stops it, unless
+you tick **Minimise to tray**. Then closing or minimising leaves it running in the tray, where you can open it
+again or quit. Some desktops, such as GNOME, show no tray icons; open Asterism Server again to get the window back.
+
+**Without a window.** For a machine with no screen, start it with `--headless`. It remembers the folder, so
+`--root` is only needed the first time:
+
+```bash
+./Asterism-Server-*.AppImage --headless --root ~/asterism-sync
+```
+
+On Linux you can run it as a service. Save this as `~/.config/systemd/user/asterism-server.service`, with the
+path to your copy:
+
+```ini
+[Unit]
+Description=Asterism Server
+
+[Service]
+ExecStart=%h/Asterism-Server.AppImage --headless
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now asterism-server
+loginctl enable-linger              # keeps it running while you're logged out
+journalctl --user -u asterism-server -f   # its log
+```
+
+The AppImage needs the usual desktop libraries even without a window. On a minimal server, run it from source
+with Node 22 instead, with no `npm install`: `node src/server/headless.js --root ~/asterism-sync`. On Windows,
+`--headless` logs to `server.log` in `%APPDATA%\Asterism-Server`, and Task Manager stops it.
 
 **On each PC**
 
@@ -398,7 +432,9 @@ src/
     themes.js         colour themes
     url.js            what a browser pane's address field means
   server/             Asterism Server, the separate app that keeps save points for your PCs
-    main.js           its window and settings
+    main.js           its window and tray icon
+    headless.js       the same server without a window, on plain Node
+    settings.js       the folder and tray choice both share
     sync-server.js    waiting for Tailscale, who may connect, and serving the git repos
   preload.js          the bridge between window and main process
 scripts/              packaging (dist.js), icon rendering, postinstall

@@ -13,7 +13,7 @@ function show(s) {
   $('detail').textContent = {
     setup: 'Your PCs\' conversations and code are saved there.',
     waiting: s.problem?.replace(/, then try again\.$/, '. This starts by itself once it\'s connected.') || 'Checking Tailscale.',
-    running: `In Asterism on your other PCs, click ☁ and pick ${s.name}. Keep this window open; you can minimise it.`,
+    running: `In Asterism on your other PCs, click ☁ and pick ${s.name}. ${s.tray ? 'You can close this window; the server keeps running in the tray.' : 'Keep this window open; you can minimise it.'}`,
   }[s.state];
   if (!typed) $('root').value = s.root || s.defaultRoot;
   $('use').disabled = $('root').value === s.root;
@@ -29,6 +29,7 @@ function show(s) {
     return row;
   }) : [Object.assign(document.createElement('span'), { className: 'muted', textContent: 'None yet. They appear here when a PC starts syncing one.' })]));
   $('clients').textContent = s.clients.length ? `Connected since opening: ${s.clients.map(c => c.name).join(', ')}` : '';
+  $('tray').checked = s.tray;
   $('version').textContent = `v${s.version}`;
 }
 
@@ -44,5 +45,7 @@ $('root').addEventListener('input', () => { typed = true; $('use').disabled = !$
 $('root').addEventListener('keydown', e => { if (e.key === 'Enter' && !$('use').disabled) use($('root').value.trim()); });
 $('use').onclick = () => use($('root').value.trim());
 $('browse').onclick = async () => { const dir = await api.pick($('root').value); if (dir) use(dir); };
+$('tray').onchange = () => api.setTray($('tray').checked);
+$('quit').onclick = () => api.quit();
 api.onChanged(show);
 api.state().then(show);
