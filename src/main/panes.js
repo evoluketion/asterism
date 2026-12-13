@@ -2,7 +2,6 @@
 
 const { EventEmitter } = require('events');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const pty = require('node-pty');
 const { PaneStatus } = require('./status');
@@ -10,6 +9,7 @@ const claudeConfig = require('./claude-config');
 const shell = require('./shell');
 const git = require('./git');
 const github = require('./github');
+const { projectsRoot } = require('./sessions');
 
 // Electron's fs treats paths inside app.asar as folders, but the shell can't chdir into them.
 const realFs = (() => { try { return require('original-fs'); } catch { return fs; } })();
@@ -47,6 +47,8 @@ class PaneManager extends EventEmitter {
       status: new PaneStatus(kind),
       buf: '', flushTimer: null, alive: true, startTimer: null, earlyInput: '',
     };
+    // Known before Claude's first hook, so the saved layout never loses the conversation in between.
+    if (kind === 'claude' && resume) Object.assign(pane.status, { sessionId: resume, startCwd: cwd });
     this.panes.set(id, pane);
     pane.startTimer = setTimeout(() => this.start(pane, 120, 30), START_FALLBACK_MS);
     this.refreshBranch(pane);
@@ -158,6 +160,14 @@ class PaneManager extends EventEmitter {
     claudeConfig.cleanup(this.runtimeDir, id);
   }
 
+  /** Closes a pane and waits for its process to end, so nothing writes to its transcript afterwards. */
+  async stop(id, timeoutMs = 4000) {
+    const proc = this.panes.get(id)?.proc;
+    const ended = proc && new Promise(resolve => { proc.onExit(resolve); setTimeout(resolve, timeoutMs); });
+    this.kill(id);
+    await ended;
+  }
+
   killAll() {
     clearInterval(this.timer);
     for (const id of [...this.panes.keys()]) this.kill(id);
@@ -261,7 +271,7 @@ class PaneManager extends EventEmitter {
 // <config>/projects/<folder>/<id>.jsonl. If that folder can't be read, assume the session exists.
 function sessionSaved(id) {
   if (!id || !/^[\w-]+$/.test(id)) return false;
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  const root = projectsRoot();
   let dirs;
   try { dirs = fs.readdirSync(root); } catch { return true; }
   return dirs.some(d => fs.existsSync(path.join(root, d, `${id}.jsonl`)));

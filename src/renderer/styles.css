@@ -321,3 +321,28 @@ button:disabled { opacity: 0.5; cursor: default; }
 .theme-swatch { display: flex; height: 18px; border-radius: 4px; overflow: hidden; border: 1px solid var(--line); }
 .theme-swatch i { flex: 1; }
 .theme-swatch i:first-child { flex: 3; }
+
+/* Sync between PCs */
+.pane-btn.sync { font-size: 12.5px; white-space: nowrap; }
+[data-tone="good"].sync, .sync-state[data-tone="good"], #btn-sync[data-tone="good"] { color: var(--st-ready); }
+[data-tone="warn"].sync, .sync-state[data-tone="warn"], #btn-sync[data-tone="warn"] { color: var(--st-permission); }
+[data-tone="bad"].sync, .sync-state[data-tone="bad"], #btn-sync[data-tone="bad"] { color: var(--st-error); }
+#btn-sync[data-tone="warn"] { border-color: var(--st-permission); }
+.pane-hold {
+  position: absolute; inset: var(--bar-h) 0 0 0; z-index: 6; display: grid; place-items: center; padding: 12px; overflow: auto;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+}
+.sync-card {
+  width: min(440px, 100%); display: flex; flex-direction: column; gap: 10px; padding: 14px; font-size: 13px;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.45);
+}
+.sync-choice { display: flex; flex-direction: column; gap: 8px; }
+.sync-side { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel-2); line-height: 1.5; overflow-wrap: anywhere; }
+/* Both versions of a note, side by side while there is room. */
+.sync-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+.sync-notes pre { margin: 6px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; user-select: text; }
+.sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.sync-card .muted, .sync-modal .muted, .sync-choice .muted { color: var(--muted); font-size: 12px; }
+.sync-modal { display: flex; flex-direction: column; gap: 10px; }
+.sync-state { font-size: 12px; text-align: right; }
+.sync-problem { border: 1px solid var(--st-error); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; background: color-mix(in srgb, var(--st-error) 12%, transparent); }

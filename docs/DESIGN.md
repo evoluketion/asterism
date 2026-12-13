@@ -102,6 +102,52 @@ Drag dividers to resize. Zoom toggles one pane to fill the window.
   Saved workspaces from earlier versions are converted to projects (folder = the most common pane
   folder). The old global default folder and first-run prompt are gone.
 
+## Sync between PCs
+Save points carry a project's conversations and uncommitted code through a server the user owns.
+
+- **Store.** Each synced project has a bare repo in `userData/sync/<id>.git`, and one on the server.
+  The user's repos are only read when saving: trees are written with `GIT_OBJECT_DIRECTORY` pointing at
+  a temp folder and a copied index, then packed across. They never gain refs, or objects holding
+  conversations.
+- **Save point.** One commit per folder: `code/` (working tree), `index/` (staged tree), `sessions/`
+  (transcripts and side files), `meta.json`. Its first parent is the save point it came from, and HEAD is
+  a parent too, so unpushed commits travel. The folder's name is its path from the project folder, limited
+  to inside or directly beside it, so a save point can't name any other path.
+- **Server refs.** `refs/asterism/folders/<hash>` only fast-forwards, which makes a push a
+  compare-and-swap: a save made from an outdated one is refused, and the folder is looked at again.
+  Versions the user didn't pick go to `refs/asterism/kept/`.
+- **Who is newer.** Judged by content, never clocks. A side has something new when its code isn't the base's,
+  isn't the other side's and isn't a clean checkout the other side builds on, or when a conversation's last
+  message is missing from the other side. The last message counts, not the file, because Claude Code
+  appends bookkeeping lines on every resume. Only theirs is new → Update. Both → ask. Only ours → save over.
+- **Loading.** The panes are stopped first so nothing writes to a transcript. Anything unsaved is kept as
+  a save point, then a two-way `read-tree -m -u` moves the files. It refuses beforehand if a branch has
+  commits only this PC knows about, is open in another worktree, or if an ignored file is in the way
+  (`read-tree` would overwrite it silently). Panes reopen with `--resume`, and a system prompt line
+  gives the new path if it changed. Keep both copies the conversations under new session ids.
+- **Memory.** Claude Code keeps notes per repo in `projects/<main repo path>/memory`, shared by its worktrees.
+  Each repo's notes have a ref of their own, `refs/asterism/memory/<hash>`, apart from the code, so they can be
+  combined while a pane still waits for a choice. Each note is compared with what both PCs last had. One changed
+  on both is asked about: the server keeps the other PC's version and this PC keeps its own until then. `MEMORY.md`
+  changes on every PC, so it is combined by line. A memory folder that is missing, empty or at a new path is
+  treated as lost, since reading it as "all removed" would empty the other PCs. Only `.md` files are synced.
+- **Waking.** Input is dropped in main (`isHeld`) from suspend until the server has been checked, for 20 s at
+  most, and while a version waits to be chosen.
+- **Connection.** Tailscale only. The address is read from `tailscale status --json` for every connection,
+  so it can't leave the tailnet, and proxies are turned off.
+- **Asterism Server** (`src/server`) is a separate Electron app that serves the bare repos over git's HTTP
+  protocol, by running `git upload-pack` and `receive-pack --stateless-rpc`. It polls Tailscale every 5 s, listens
+  only on the machine's own tailnet address, and closes when Tailscale drops. Tailscale encrypts the
+  traffic and proves the source address, so the server lets in a machine when its Tailscale user is its own.
+  Tagged machines have no user and are refused. Browsers are kept out by a required `x-asterism` header, the
+  `Host` check and refusing any `Origin`.
+  With `--headless`, `main.js` replaces its own process with plain Node (`execve`) before Electron looks for a
+  display, since Electron exits without one. Windows has no `execve` but always has a display, so there it runs in
+  the same process without a window. The tray option covers closing as well as minimising, because Wayland often
+  doesn't tell an app it was minimised.
+- A pane missing from the window is carried over into the next save point. Only closing it on purpose,
+  or turning its sync off, drops it.
+
 ## Process model
 Each pane spawns the user's shell (bash/zsh from $SHELL on Linux; pwsh → powershell on Windows)
 in the pane's cwd, then for Claude panes writes the `claude ...` command line once. When Claude

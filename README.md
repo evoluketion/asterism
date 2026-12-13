@@ -57,6 +57,9 @@ real terminal and puts every session on screen at once, built for a big monitor.
   and back restores every pane with its conversation resumed, and every browser pane at its last
   address. Tick *Reopen the last project at
   startup* in ⚙ Settings to have that happen when Asterism opens, too.
+- **Continue on another PC.** Pick up a pane's conversation and code on another machine, including
+  changes you haven't committed. Save points go to a server of your own over
+  [Tailscale](https://tailscale.com). See [Continue on another PC](#continue-on-another-pc).
 - **12 themes**, 9 dark and 3 light, with live preview. Each theme recolours both the window and
   the terminals.
 - **Works with your setup.** Your shell, your startup files and your `~/.claude/settings.json` are
@@ -161,6 +164,105 @@ never saved can't be parked either. Parked panes are listed apart from completed
 Parked panes** in the projects menu or on the empty screen. **Resume** starts a new Claude session
 in the same folder with the summary as context and takes the entry off the parked list.
 
+### Continue on another PC
+
+Asterism can save a project's Claude conversations and code to a server of yours, so you can close
+the laptop and carry on at the desktop. Nothing has to be committed or pushed.
+
+**On the machine that keeps your save points** (Windows or Linux, best one that's always on)
+
+1. Install [git](https://git-scm.com) and [Tailscale](https://tailscale.com), and sign in to Tailscale.
+2. Open **Asterism Server**. It's a separate download from Asterism, or `npm run server` from source.
+3. Pick the folder to keep save points in and click **Use**. If Windows Firewall asks, allow it.
+
+Asterism Server waits until Tailscale is connected, starts by itself, and goes back to waiting if the
+connection drops. Stop the machine sleeping, and keep the server open: closing the window stops it, unless
+you tick **Minimise to tray**. Then closing or minimising leaves it running in the tray, where you can open it
+again or quit. Some desktops, such as GNOME, show no tray icons; open Asterism Server again to get the window back.
+
+**Without a window.** For a machine with no screen, start it with `--headless`. It remembers the folder, so
+`--root` is only needed the first time:
+
+```bash
+./Asterism-Server-*.AppImage --headless --root ~/asterism-sync
+```
+
+On Linux you can run it as a service. Save this as `~/.config/systemd/user/asterism-server.service`, with the
+path to your copy:
+
+```ini
+[Unit]
+Description=Asterism Server
+
+[Service]
+ExecStart=%h/Asterism-Server.AppImage --headless
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user enable --now asterism-server
+loginctl enable-linger              # keeps it running while you're logged out
+journalctl --user -u asterism-server -f   # its log
+```
+
+The AppImage needs the usual desktop libraries even without a window. On a minimal server, run it from source
+with Node 22 instead, with no `npm install`: `node src/server/headless.js --root ~/asterism-sync`. On Windows,
+`--headless` logs to `server.log` in `%APPDATA%\Asterism-Server`, and Task Manager stops it.
+
+**On each PC**
+
+1. Install git and Tailscale, and sign in to Tailscale with the same account.
+2. In Asterism click **☁**, pick the server and click **Connect**.
+3. Open a project and click **Sync**. On the second PC, choose **Join** if you already have the
+   project there, or **Add to this PC…** if you don't.
+
+There are no passwords or keys. Asterism Server listens only on Tailscale, and answers only machines
+signed in to Tailscale as the same user as the server.
+
+**What is saved.** Each folder's code as it is: unpushed commits, staged, unstaged, deleted and
+untracked files. Also the conversation, name and arguments of each Claude pane. Files git ignores,
+such as `.env` and `node_modules`, stay behind, and so does anything still running. Saving doesn't
+touch your branches, staged files, log or stash, and nothing is sent to your git remote.
+
+**Claude's memory of the project** travels too, so what Claude learns on one PC it knows on the other.
+It's combined without asking: new, changed and removed notes are copied across, and lines added to the
+`MEMORY.md` index on either PC are kept. Only a note you edited on both PCs needs you to pick, under ☁.
+A session already open reads the new notes the next time it starts.
+
+**When.** Asterism saves after each Claude turn, every few minutes if something changed, and when you
+quit. **Save now** is under ☁. It checks for newer work when the PC wakes, when a project opens and
+when you come back to the window.
+
+**Loading always asks.** If another PC has newer work, the pane is covered until you click
+**Update**. If both PCs changed, you see both versions and pick:
+
+- **Use** the other PC's version, or **Use this PC**. The one you don't pick stays in the history.
+- **Keep both** opens the other version in a new worktree beside the project, with its own pane.
+
+Click the ☁ on a pane to see its state, to stop syncing just that pane, or to open its **History**
+and restore an earlier save point.
+
+| ☁ | Meaning |
+|---|---|
+| Green | Saved on the server. Safe to close the lid. |
+| Grey | Saved on this PC only until the server is back, not synced, or nothing to save yet. Hover to see which. |
+| Amber | Another PC has newer work. |
+| Red | Couldn't save. Hover for the reason. |
+
+Good to know:
+
+- Save points on the server aren't encrypted, and a conversation can contain secrets Claude has read.
+- Claude's memory is shared by the whole project, so a note Claude wrote in a pane you've stopped syncing is
+  still saved. A memory folder moved with `autoMemoryDirectory` isn't synced.
+- Your own Claude setup (`~/.claude/CLAUDE.md`, settings, skills and commands) stays on each PC.
+- Panes must be in a git repo that is the project folder, inside it, or directly beside it.
+- Code is saved per folder. Turning sync off for a pane keeps its later messages private, but other
+  synced panes in that folder still save the code. Save points already made keep what they have.
+- Changes inside submodules and Git LFS files that haven't been pushed aren't carried over.
+
 ### Shortcuts
 
 | Shortcut | Action |
@@ -226,7 +328,7 @@ The bottom of the dialog lists every shortcut and shows which version you're run
   settings add Claude Code [hooks](https://code.claude.com/docs/en/hooks) that report each event
   to a small HTTP server inside Asterism. The events are prompt submitted, tool use, permission
   request, stop, error and so on.
-- **Local only.** The server listens on `127.0.0.1` on a random port. It checks a per-pane token on
+- **Local only.** The hook server listens on `127.0.0.1` on a random port. It checks a per-pane token on
   every request and rejects browser requests.
 - **Keeping the wrapper first.** Shells are started through a small init step that loads your
   normal startup files first (`.bashrc`, `.zshrc`, `config.fish`, PowerShell profile), then puts the
@@ -245,6 +347,10 @@ More detail is in [docs/DESIGN.md](docs/DESIGN.md).
 
 ## Troubleshooting
 
+**☁ is red.** Hover it, or click it, for the reason. A merge or rebase in progress has to be finished
+first. "Isn't answering" means Asterism Server is closed on that machine, or its firewall is blocking it.
+"Signed in to Tailscale as someone else" means the two machines use different Tailscale accounts.
+
 **The pull request panel says gh is missing or not logged in.** Install the
 [GitHub CLI](https://cli.github.com) and run `gh auth login` once. Asterism finds `gh` on the same
 PATH your shell uses. A repo with several GitHub remotes may also need `gh repo set-default`.
@@ -261,7 +367,7 @@ across automatically the first time Asterism starts.
 
 ```bash
 npm test     # unit tests: layout, status rules, server and MCP, settings store, pane names,
-             # session resume, git, pull requests, completed-pane archive, shell PATH, issue-build variants,
+             # session resume, git, pull requests, completed-pane archive, sync between two PCs, shell PATH, issue-build variants,
              # browser-pane addresses and lock-down
 npm run icon # re-render build/icon.png and src/assets/icon.{png,ico} from build/icon.svg
 
@@ -285,7 +391,8 @@ The self-tests take screenshots into `$ASTERISM_TEST_OUT`.
 3. Write the notes (or click **Generate release notes**) and publish.
 
 Publishing creates the tag, and the tag starts the **Build** workflow. It runs the unit tests,
-builds the Linux AppImage and the portable Windows `.exe`, and attaches both to your release. The version
+builds Asterism and Asterism Server as a Linux AppImage and a portable Windows `.exe` each, and attaches
+all four to your release. The version
 number comes from the tag, so `package.json` doesn't need bumping. ⚙ Settings shows which version
 you're running.
 
@@ -309,15 +416,26 @@ src/
     transcript.js     reading Claude's conversation transcripts
     git.js            branch and diff for a pane's folder
     github.js         pull requests via the gh CLI: list, ready, approve, merge
+    sync.js           keeping a project in step with its save points: when to save, load or ask
+    savepoint.js      save points: capturing and restoring a folder's code through git
+    sessions.js       finding, reading and writing Claude's conversation files
+    memory.js         Claude's notes about a project, and combining two PCs' notes
+    tailscale.js      reaching the sync server: Tailscale status, requests and git
     archive.js        completed and parked pane history, and handoff summaries
     variant.js        issue-build labelling from the branch name
     store.js          settings, projects and completed / parked history
     selftest.js       demo / real / screenshot self-tests
   renderer/
     app.js            panes, layouts, projects, shortcuts, settings
+    sync.js           the ☁ controls, the choose-a-version prompt and the sync window
     layout.js         split-tree layouts
     themes.js         colour themes
     url.js            what a browser pane's address field means
+  server/             Asterism Server, the separate app that keeps save points for your PCs
+    main.js           its window and tray icon
+    headless.js       the same server without a window, on plain Node
+    settings.js       the folder and tray choice both share
+    sync-server.js    waiting for Tailscale, who may connect, and serving the git repos
   preload.js          the bridge between window and main process
 scripts/              packaging (dist.js), icon rendering, postinstall
 test/                 unit tests and the fake claude
