@@ -95,4 +95,4 @@ function replaceFile(dest, body) {
   fs.renameSync(tmp, dest);
 }
 
-module.exports = { SESSION_ID, projectsRoot, findTranscript, transcriptDir, progressOf, readSession, writeSession };
+module.exports = { SESSION_ID, projectsRoot, findTranscript, transcriptDir, progressOf, readSession, writeSession, replaceFile };

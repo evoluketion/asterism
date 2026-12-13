@@ -26,6 +26,7 @@ const DEFAULTS = {
   projects: {},
   sync: { pcId: null, pcName: '', server: null }, // server: { nodeId, name }
   syncState: {},                      // project id -> folder -> what was last saved and loaded
+  syncMemory: {},                     // project id -> repo -> the notes both PCs last had, and those to ask about
   lastSession: null,
   recentDirs: [],
   // Completed panes, newest first. Kept apart from projects because project:save rebuilds them.

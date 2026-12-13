@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { SaveStore, SyncError } = require('./savepoint');
 const { readSession, writeSession } = require('./sessions');
+const { INDEX, memoryDir, validNote, readNotes, writeNote, mergeNotes, mergeIndex, blobId } = require('./memory');
 const { RemoteServer, readStatus, isServing, PROJECT_ID } = require('./tailscale');
 
 const TICK_MS = 3 * 60000;
@@ -110,14 +111,16 @@ class SyncManager extends EventEmitter {
 
   forget(projectId) {
     const syncState = { ...this.store.data.syncState };
+    const syncMemory = { ...this.store.data.syncMemory };
     delete syncState[projectId];
-    this.store.update({ syncState });
+    delete syncMemory[projectId];
+    this.store.update({ syncState, syncMemory });
     this.runtimes.delete(projectId);
   }
 
   setProject(projectId, patch, folders) {
-    const { projects, syncState } = this.store.data;
-    this.store.update({ projects: { ...projects, [projectId]: { ...projects[projectId], ...patch } }, syncState: { ...syncState, [projectId]: folders } });
+    const { projects, syncState, syncMemory } = this.store.data;
+    this.store.update({ projects: { ...projects, [projectId]: { ...projects[projectId], ...patch } }, syncState: { ...syncState, [projectId]: folders }, syncMemory: { ...syncMemory, [projectId]: folders && {} } });
     this.store.saveNow();
     this.runtimes.delete(projectId);
     this.changed();
@@ -183,7 +186,7 @@ class SyncManager extends EventEmitter {
     const project = this.store.data.projects[projectId];
     let rt = this.runtimes.get(projectId);
     if (!rt) {
-      rt = { queue: Promise.resolve(), waiting: false, busy: false, error: null, checkedAt: 0, folders: new Map(), saves: new SaveStore(path.join(this.dir, `${project.sync.id}.git`)) };
+      rt = { queue: Promise.resolve(), waiting: false, busy: false, error: null, checkedAt: 0, folders: new Map(), memory: [], saves: new SaveStore(path.join(this.dir, `${project.sync.id}.git`)) };
       this.runtimes.set(projectId, rt);
     }
     return rt;
@@ -239,6 +242,7 @@ class SyncManager extends EventEmitter {
     }
     for (const p of ctx.outside) folders.set(`pane:${p.sessionId}`, { rel: null, path: p.cwd, state: 'unsupported', message: p.why, sessions: [p.sessionId] });
     rt.folders = folders;
+    if (online && await this.syncMemories(ctx)) stale = true;
     this.store.saveNow();
     if (online) await rt.saves.gc().catch(() => {});
     return stale;
@@ -448,10 +452,129 @@ class SyncManager extends EventEmitter {
     }
   }
 
+  /** The path of a folder's main repo: the folder itself, unless it is a worktree. */
+  async mainPath(ctx, folder) {
+    return path.normalize((await ctx.saves.git(['worktree', 'list', '--porcelain'], { cwd: folder })).split('\n')[0].replace(/^worktree /, ''));
+  }
+
   async mainFolder(ctx, folder) {
-    const first = (await ctx.saves.git(['worktree', 'list', '--porcelain'], { cwd: folder })).split('\n')[0].replace(/^worktree /, '');
-    const rel = folderName(ctx.root, path.normalize(first));
+    const rel = folderName(ctx.root, await this.mainPath(ctx, folder));
     return rel === folderName(ctx.root, folder) ? null : rel;
+  }
+
+  // ---------- Claude's memory ----------
+
+  /** Claude's memory folder for each repo the project's panes use, by the repo's name in save points. */
+  async memoryDirs(ctx) {
+    const dirs = new Map();
+    for (const rel of new Set(['.', ...ctx.groups.keys()])) {
+      const folder = path.join(ctx.root, rel);
+      if (!fs.existsSync(path.join(folder, '.git'))) continue;
+      const main = await this.mainPath(ctx, folder);
+      dirs.set(folderName(ctx.root, main) || rel, memoryDir(main));
+    }
+    return dirs;
+  }
+
+  /** Brings every repo's notes in step. True when another PC saved in between, so it should run again. */
+  async syncMemories(ctx) {
+    const list = [];
+    let stale = false;
+    for (const [repo, dir] of await this.memoryDirs(ctx)) {
+      try {
+        list.push({ repo, ...await this.syncMemory(ctx, repo, dir) });
+      } catch (e) {
+        if (e.kind === 'stale') stale = true;
+        list.push({ repo, notes: 0, asking: [], message: e.message });
+      }
+    }
+    ctx.rt.memory = list;
+    return stale;
+  }
+
+  /**
+   * Combines this PC's notes with the server's. A note edited on both PCs stays as it is here, and the
+   * other version stays on the server, until the user picks one. What was combined is recorded last, so
+   * being interrupted only means doing it again.
+   */
+  async syncMemory(ctx, repo, dir) {
+    const { saves } = ctx;
+    const states = (this.store.data.syncMemory ||= {})[ctx.projectId] ||= {};
+    const st = states[repo] || {};
+    const local = readNotes(dir);
+    const mine = new Map([...local].map(([name, n]) => [name, n.blob]));
+    const head = await saves.ref(`refs/asterism/server-memory/${folderRef(repo)}`);
+    if (!head && !mine.size) return { notes: 0, asking: [] };
+    const remote = head ? await saves.readNotes(head) : { notes: new Map(), meta: null };
+    const theirs = new Map([...remote.notes].filter(([name]) => validNote(name)));
+    // A folder that moved or was emptied has lost its notes. That must not remove them everywhere.
+    const known = st.base && st.dir === dir && mine.size > 0;
+    const base = known ? (await saves.readNotes(st.base)).notes : new Map();
+    const was = st.asking || {};
+    const { merged, clashes, index } = mergeNotes(base, mine, theirs, new Set(Object.keys(was)));
+
+    const bodies = new Map([...local.values()].map(n => [n.blob, n.body]));
+    const load = async blob => { if (!bodies.has(blob)) bodies.set(blob, await saves.readBlob(blob)); return bodies.get(blob); };
+    if (index) {
+      const text = async blob => (blob ? (await load(blob)).toString('utf8') : '');
+      const body = Buffer.from(mergeIndex(await text(base.get(INDEX)), await text(mine.get(INDEX)), await text(theirs.get(INDEX))));
+      bodies.set(blobId(body), body);
+      merged.set(INDEX, blobId(body));
+    }
+    const same = (a, b) => a.size === b.size && [...a].every(([name, blob]) => b.get(name) === blob);
+    let oid = head;
+    if (!head || !same(merged, theirs)) {
+      const had = new Set(theirs.values());
+      for (const blob of new Set(merged.values())) if (!had.has(blob)) await saves.putBlob(bodies.get(blob));
+      oid = await this.saveMemory(ctx, repo, merged, [head]);
+    }
+    const held = new Set(clashes);
+    for (const name of new Set([...mine.keys(), ...merged.keys()])) {
+      if (held.has(name) || mine.get(name) === merged.get(name)) continue;
+      // Claude may have written it since. The next run sees that as an edit.
+      if (readNotes(dir).get(name)?.blob !== mine.get(name)) throw new SyncError('stale', 'Claude is writing to its memory.');
+      writeNote(dir, name, merged.has(name) ? await load(merged.get(name)) : null);
+    }
+    const asking = Object.fromEntries(clashes.map(name => [name, theirs.get(name) === was[name]?.blob ? was[name] : { blob: theirs.get(name), pc: remote.meta.pc.name }]));
+    states[repo] = { base: oid, dir, asking };
+    this.store.scheduleSave();
+    return {
+      notes: merged.size,
+      asking: await Promise.all(clashes.map(async note => ({ note, ...asking[note], mine: local.get(note).body.toString('utf8'), theirs: (await load(theirs.get(note))).toString('utf8') }))),
+    };
+  }
+
+  async saveMemory(ctx, repo, notes, parents) {
+    const oid = await ctx.saves.commitNotes(notes, { parents, meta: { repo, pc: { id: this.config.pcId, name: this.pcName }, at: Date.now() } });
+    const name = folderRef(repo);
+    await ctx.saves.push(this.server().repo(this.store.data.projects[ctx.projectId].sync.id), oid, `memory/${name}`);
+    await ctx.saves.setRef(`refs/asterism/server-memory/${name}`, oid);
+    return oid;
+  }
+
+  /** Acts on the user's choice for a note edited on both PCs: 'remote' or 'local'. `blob` is the other version they were shown. */
+  resolveNote(projectId, repo, note, choice, blob) {
+    return this.enqueue(projectId, async rt => {
+      if (!await this.fetch(projectId, rt)) throw new SyncError(rt.error.kind, rt.error.message);
+      const ctx = await this.context(projectId, rt);
+      const st = this.store.data.syncMemory[projectId]?.[repo];
+      const dir = (await this.memoryDirs(ctx)).get(repo);
+      const head = await rt.saves.ref(`refs/asterism/server-memory/${folderRef(repo)}`);
+      const { notes } = head ? await rt.saves.readNotes(head) : { notes: new Map() };
+      if (!dir || st?.asking?.[note]?.blob !== blob || notes.get(note) !== blob) throw new SyncError('stale', 'That note changed again. Look at both versions, then choose.');
+      const here = readNotes(dir).get(note);
+      if (choice === 'remote') {
+        // Saved first, so the server's history still has the version that wasn't picked.
+        if (here) {
+          const mine = await rt.saves.putBlob(here.body);
+          const kept = await this.saveMemory(ctx, repo, new Map(notes).set(note, mine), [head]);
+          await this.saveMemory(ctx, repo, notes, [kept]);
+        }
+        writeNote(dir, note, await rt.saves.readBlob(blob));
+      } else if (choice !== 'local') throw new SyncError('error', `Unknown choice "${choice}"`);
+      delete st.asking[note];
+      this.store.saveNow();
+    }).finally(() => this.sync(projectId));
   }
 
   // ---------- Choosing a version ----------
@@ -468,7 +591,11 @@ class SyncManager extends EventEmitter {
       const remote = await rt.saves.read(oid);
       let res;
       try {
-        if (choice === 'remote') res = await this.load(ctx, rel, remote, { adopt: true });
+        if (choice === 'remote') {
+          res = await this.load(ctx, rel, remote, { adopt: true });
+          // Claude reads its memory as it starts, so a folder just set up needs it before its panes open.
+          await this.syncMemories(await this.context(projectId, rt)).catch(() => {});
+        }
         else if (choice === 'local') res = await this.keepLocal(ctx, rel, remote);
         else if (choice === 'both') res = await this.keepBoth(ctx, rel, remote);
         else throw new SyncError('error', `Unknown choice "${choice}"`);
@@ -631,6 +758,7 @@ class SyncManager extends EventEmitter {
       error: on && rt ? rt.error : null,
       checkedAt: on && rt ? rt.checkedAt : 0,
       folders: on && rt ? [...rt.folders.values()] : [],
+      memory: on && rt ? rt.memory : [],
     };
   }
 

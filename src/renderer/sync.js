@@ -21,7 +21,7 @@ function when(at) {
 }
 
 export function createSync({ S, api, $, esc, toast, newPane, createProject, showPopover, hidePopover, flushSession, shortPath, oneLine }) {
-  let state = { on: false, folders: [], server: null, error: null };
+  let state = { on: false, folders: [], memory: [], server: null, error: null };
   let resolving = false;
   let announced = new Set();
   let modalOpen = null;   // redraws the sync window while it is open
@@ -151,6 +151,22 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
     });
   }
 
+  // ---------- Claude's memory ----------
+
+  const notesToPick = () => state.memory.flatMap(m => m.asking.map(a => ({ ...a, repo: m.repo })));
+
+  function memoryHtml() {
+    const total = state.memory.reduce((n, m) => n + m.notes, 0);
+    const bad = state.memory.find(m => m.message);
+    if (!total && !bad) return '';
+    const asks = notesToPick();
+    const status = bad ? `Could not sync: ${bad.message}` : asks.length ? `${plural(asks.length, 'note')} changed on both PCs` : plural(total, 'note');
+    return `<div class="done-row"><div class="done-head"><b>Claude's memory</b><span class="spacer"></span><span class="sync-state" data-tone="${bad ? 'bad' : asks.length ? 'warn' : 'good'}">${esc(status)}</span></div>
+      ${asks.map((a, i) => `<div class="sync-choice"><b>${esc(a.note)}</b>
+        <div class="sync-notes"><div class="sync-side"><b>This PC (${esc(state.pc)})</b><pre>${esc(a.mine)}</pre></div><div class="sync-side"><b>${esc(a.pc)}</b><pre>${esc(a.theirs)}</pre></div></div>
+        <div class="sync-actions"><button data-note="${i}" data-pick="local">Use this PC</button><button data-note="${i}" data-pick="remote">Use ${esc(a.pc)}</button></div></div>`).join('')}</div>`;
+  }
+
   // ---------- Windows ----------
 
   function openModal(draw) {
@@ -226,10 +242,10 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
       if (!p.sync) {
         const same = (projects || []).find(x => x.name === p.name);
         return `<div class="row"><select id="sy-target" style="flex:1"><option value="">New on the server</option>${(projects || []).map(x => `<option value="${esc(x.id)}" ${x === same ? 'selected' : ''}>Join “${esc(x.name)}” (${esc(x.id)})</option>`).join('')}</select><button id="sy-enable" class="primary" ${projects ? '' : 'disabled'}>Sync ${esc(p.name)}</button></div>
-          <span class="muted">Saves this project's Claude conversations and code, including changes you haven't committed. Files git ignores are left out.</span>`;
+          <span class="muted">Saves this project's Claude conversations, Claude's memory of it and its code, including changes you haven't committed. Files git ignores are left out.</span>`;
       }
       const rows = state.folders.map((f, i) => `<div class="done-row"><div class="done-head"><b>${esc(folderLabel(f))}</b><span class="spacer"></span><span class="sync-state" data-tone="${TONE[f.state] || ''}">${esc(tip(f))}</span>${f.rel ? `<button data-history="${i}">History…</button>` : ''}</div>${HOLDING.has(f.state) ? `<div class="sync-choice" data-f="${i}"></div>` : ''}</div>`).join('');
-      return `<div class="completed">${rows || `<span class="muted">${state.busy ? 'Checking…' : 'Nothing saved yet. Panes are saved after their first message.'}</span>`}</div>
+      return `<div class="completed">${rows || `<span class="muted">${state.busy ? 'Checking…' : 'Nothing saved yet. Panes are saved after their first message.'}</span>`}${memoryHtml()}</div>
         <div class="actions"><button id="sy-off">Stop syncing ${esc(p.name)}</button><button id="sy-now" class="primary" ${state.busy ? 'disabled' : ''}>${state.busy ? 'Saving…' : 'Save now'}</button></div>`;
     };
 
@@ -282,6 +298,14 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
         choice(el, state.folders[el.dataset.f]);
         el.addEventListener('click', e => { if (e.target.dataset.choice) closeModal(); });
       });
+      const asks = notesToPick();
+      m.querySelectorAll('[data-note]').forEach(b => {
+        b.onclick = () => {
+          const a = asks[b.dataset.note];
+          m.querySelectorAll('[data-note]').forEach(x => { x.disabled = true; });
+          call('resolveNote', state.project, a.repo, a.note, b.dataset.pick, a.blob).then(r => { if (!r && isOpen()) draw(); });
+        };
+      });
       m.querySelectorAll('[data-add]').forEach(b => { b.onclick = () => addProject(projects.find(x => x.id === b.dataset.add)); });
     }
 
@@ -314,10 +338,11 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
   function refresh() {
     const b = $('#btn-sync');
     const waiting = state.on && state.folders.some(f => HOLDING.has(f.state));
-    const bad = state.on && (state.error || state.folders.some(f => f.state === 'error' || f.state === 'blocked'));
-    b.dataset.tone = !state.on ? '' : waiting ? 'warn' : bad ? 'bad' : 'good';
+    const notes = state.on ? notesToPick().length : 0;
+    const bad = state.on && (state.error || state.memory.some(x => x.message) || state.folders.some(f => f.state === 'error' || f.state === 'blocked'));
+    b.dataset.tone = !state.on ? '' : waiting || notes ? 'warn' : bad ? 'bad' : 'good';
     b.textContent = waiting ? '☁ Newer work' : '☁';
-    b.title = !state.on ? 'Continue on another PC' : waiting ? 'Another PC has newer work' : state.error ? state.error.message : 'Synced with your other PCs';
+    b.title = !state.on ? 'Continue on another PC' : waiting ? 'Another PC has newer work' : notes ? `Claude's memory: ${plural(notes, 'note')} changed on both PCs. Click to choose.` : state.error ? state.error.message : 'Synced with your other PCs';
     for (const v of S.panes.values()) updatePane(v);
     // A field being typed in keeps its focus; the next change redraws.
     if (isOpen() && !$('#modal').contains(document.activeElement?.closest('input, select'))) modalOpen();
@@ -328,7 +353,9 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
     // Work with no pane here to show it on would go unnoticed.
     const loose = state.on && !state.busy ? state.folders.filter(f => HOLDING.has(f.state) && !viewsIn(f).length) : [];
     for (const f of loose) if (!announced.has(f.remote.oid)) toast(`${f.remote.pc} has work to continue in ${folderLabel(f)}. Click ☁ to open it.`, { info: true });
-    announced = new Set([...announced, ...loose.map(f => f.remote.oid)]);
+    const asks = state.on ? notesToPick() : [];
+    if (asks.some(a => !announced.has(a.blob))) toast(`Claude's memory: ${plural(asks.length, 'note')} changed on both PCs. Click ☁ to choose.`, { info: true });
+    announced = new Set([...announced, ...loose.map(f => f.remote.oid), ...asks.map(a => a.blob)]);
     refresh();
   }
 

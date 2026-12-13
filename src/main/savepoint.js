@@ -195,6 +195,32 @@ class SaveStore {
     }
   }
 
+  /** Commits Claude's notes about a repo, a name → blob map. */
+  async commitNotes(notes, { parents, meta }) {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'asterism-index-'));
+    try {
+      const env = { GIT_INDEX_FILE: path.join(tmp, 'index') };
+      const lines = [...notes].map(([name, blob]) => `100644 blob ${blob}\t${name}`);
+      if (lines.length) await this.git(['update-index', '--add', '-z', '--index-info'], { env, input: lines.join('\0') + '\0' });
+      const tree = await this.git(['write-tree'], { env });
+      const metaBlob = await this.putBlob(Buffer.from(JSON.stringify({ v: 1, ...meta }, null, 2)));
+      const top = await this.git(['mktree'], { input: `040000 tree ${tree}\tmemory\n100644 blob ${metaBlob}\tmeta.json\n` });
+      return await this.git(['commit-tree', top, ...parents.filter(Boolean).flatMap(p => ['-p', p])], { input: `Memory from ${meta.pc.name}\n` });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  /** The notes in a commit made by `commitNotes`. */
+  async readNotes(oid) {
+    const meta = JSON.parse(await this.git(['cat-file', 'blob', `${oid}:meta.json`]));
+    const out = await this.git(['ls-tree', '-r', '-z', `${oid}:memory`]);
+    const notes = new Map(out.split('\0').filter(Boolean).map(l => [l.slice(l.indexOf('\t') + 1), l.slice(0, l.indexOf('\t')).split(' ')[2]]));
+    return { oid, meta, notes };
+  }
+
+  readBlob(blob) { return this.git(['cat-file', 'blob', blob], { text: false }); }
+
   putBlob(buf) { return this.git(['hash-object', '-w', '--no-filters', '--stdin'], { input: buf }); }
 
   async read(oid) {
@@ -350,7 +376,7 @@ class SaveStore {
 
   fetch(remote) {
     return remote.git(opts => this.git(['fetch', '-q', '--no-tags', '--no-write-fetch-head', remote.url,
-      '+refs/asterism/folders/*:refs/asterism/server/*', '+refs/asterism/kept/*:refs/asterism/kept/*'], { ...opts, timeoutMs: NET_TIMEOUT_MS }));
+      '+refs/asterism/folders/*:refs/asterism/server/*', '+refs/asterism/kept/*:refs/asterism/kept/*', '+refs/asterism/memory/*:refs/asterism/server-memory/*'], { ...opts, timeoutMs: NET_TIMEOUT_MS }));
   }
 
   /** Moves the server on to `oid`. The server only moves forward, so a save made from an outdated one is refused. */

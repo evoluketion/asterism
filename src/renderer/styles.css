@@ -338,6 +338,9 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 .sync-choice { display: flex; flex-direction: column; gap: 8px; }
 .sync-side { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; background: var(--panel-2); line-height: 1.5; overflow-wrap: anywhere; }
+/* Both versions of a note, side by side while there is room. */
+.sync-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; }
+.sync-notes pre { margin: 6px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; font-size: 12px; user-select: text; }
 .sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .sync-card .muted, .sync-modal .muted, .sync-choice .muted { color: var(--muted); font-size: 12px; }
 .sync-modal { display: flex; flex-direction: column; gap: 10px; }

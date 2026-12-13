@@ -786,6 +786,7 @@ async function run({ app, win, manager, store }) {
     const { SaveStore } = require('./savepoint');
     const { SyncManager } = require('./sync');
     const { SyncServer } = require('../server/sync-server');
+    const { memoryDir } = require('./memory');
     const base = fs.realpathSync(fs.mkdtempSync(path.join(app.getPath('temp'), 'asterism-sync-')));
     const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' }).trim();
     const repo = path.join(base, 'shop');
@@ -889,12 +890,36 @@ async function run({ app, win, manager, store }) {
     await shot('18-sync-history.png');
     await click('#sy-close');
 
+    const memory = memoryDir(repo);
+    const note = path.join(memory, 'testing.md');
+    fs.mkdirSync(memory, { recursive: true });
+    fs.writeFileSync(note, 'Run npm test.\n');
+    await click('#btn-sync');
+    await waitFor(() => js(`!!document.querySelector('#sy-now:not(:disabled)')`));
+    await click('#sy-now');
+    check('Claude\'s memory is saved too', await waitFor(async () => /Claude's memory1 note/.test(await textOf('#modal .completed'))), await textOf('#modal'));
+    await pc2.fetch(remote);
+    const [shared] = await pc2.refs('refs/asterism/server-memory/');
+    const theirs = new Map([['testing.md', await pc2.putBlob(Buffer.from('Run npm test and the self-test.\n'))]]);
+    await pc2.push(remote, await pc2.commitNotes(theirs, { parents: [shared.oid], meta: { pc: { name: 'desktop' } } }), `memory/${shared.name.split('/').pop()}`);
+    fs.writeFileSync(note, 'Run npm test twice.\n');
+    await waitFor(() => js(`!!document.querySelector('#sy-now:not(:disabled)')`));
+    await click('#sy-now');
+    check('a note edited on both PCs shows both versions', await waitFor(async () => /twice/.test(await textOf('.sync-notes')) && /and the self-test/.test(await textOf('.sync-notes'))), await textOf('#modal'));
+    check('…and leaves this PC\'s alone until one is picked', fs.readFileSync(note, 'utf8') === 'Run npm test twice.\n');
+    check('…and turns the toolbar ☁ amber', await js(`document.querySelector('#btn-sync').dataset.tone === 'warn'`));
+    await sleep(300);
+    await shot('19-sync-memory.png');
+    await click('[data-note][data-pick="remote"]');
+    check('…and picking the other PC\'s puts it in place', await waitFor(async () => fs.readFileSync(note, 'utf8') === 'Run npm test and the self-test.\n' && !await js(`!!document.querySelector('[data-note]')`)), await textOf('#modal'));
+    await click('#sy-close');
+
     await syncServer.stop();
     await click('#btn-sync');
     await waitFor(() => js(`!!document.querySelector('#sy-now:not(:disabled)')`));
     await click('#sy-now');
     check('a server that has been closed is named', await waitFor(() => js(`/isn't answering on homeserver/.test(document.querySelector('.sync-problem')?.textContent || '')`)), await textOf('#modal'));
-    await shot('19-sync-problem.png');
+    await shot('20-sync-problem.png');
     await click('#sy-close');
     for (const p of [id2, other]) await js(`window.__asterismTest.closePane(${JSON.stringify(p)}, { force: true })`);
     fs.rmSync(base, { recursive: true, force: true });

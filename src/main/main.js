@@ -264,6 +264,7 @@ function registerIpc() {
   handleSync('sync:disable', projectId => sync.disable(projectId));
   handleSync('sync:now', () => sync.sync());
   handleSync('sync:resolve', (projectId, folder, choice, oid) => sync.resolve(projectId, folder, choice, oid));
+  handleSync('sync:resolveNote', (projectId, repo, note, choice, blob) => sync.resolveNote(projectId, repo, note, choice, blob));
   handleSync('sync:history', (projectId, folder) => sync.history(projectId, folder));
   handleSync('sync:restore', (projectId, folder, oid) => sync.restore(projectId, folder, oid));
   listen('sync:activate', (_e, projectId) => sync.activate(projectId || null));

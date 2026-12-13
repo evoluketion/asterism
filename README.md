@@ -193,6 +193,11 @@ untracked files. Also the conversation, name and arguments of each Claude pane. 
 such as `.env` and `node_modules`, stay behind, and so does anything still running. Saving doesn't
 touch your branches, staged files, log or stash, and nothing is sent to your git remote.
 
+**Claude's memory of the project** travels too, so what Claude learns on one PC it knows on the other.
+It's combined without asking: new, changed and removed notes are copied across, and lines added to the
+`MEMORY.md` index on either PC are kept. Only a note you edited on both PCs needs you to pick, under ☁.
+A session already open reads the new notes the next time it starts.
+
 **When.** Asterism saves after each Claude turn, every few minutes if something changed, and when you
 quit. **Save now** is under ☁. It checks for newer work when the PC wakes, when a project opens and
 when you come back to the window.
@@ -216,6 +221,9 @@ and restore an earlier save point.
 Good to know:
 
 - Save points on the server aren't encrypted, and a conversation can contain secrets Claude has read.
+- Claude's memory is shared by the whole project, so a note Claude wrote in a pane you've stopped syncing is
+  still saved. A memory folder moved with `autoMemoryDirectory` isn't synced.
+- Your own Claude setup (`~/.claude/CLAUDE.md`, settings, skills and commands) stays on each PC.
 - Panes must be in a git repo that is the project folder, inside it, or directly beside it.
 - Code is saved per folder. Turning sync off for a pane keeps its later messages private, but other
   synced panes in that folder still save the code. Save points already made keep what they have.
@@ -377,6 +385,7 @@ src/
     sync.js           keeping a project in step with its save points: when to save, load or ask
     savepoint.js      save points: capturing and restoring a folder's code through git
     sessions.js       finding, reading and writing Claude's conversation files
+    memory.js         Claude's notes about a project, and combining two PCs' notes
     tailscale.js      reaching the sync server: Tailscale status, requests and git
     archive.js        completed and parked pane history, and handoff summaries
     variant.js        issue-build labelling from the branch name

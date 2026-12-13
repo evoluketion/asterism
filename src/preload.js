@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('asterism', {
   openDir: id => ipcRenderer.send('open:dir', id),
   screenReply: (reqId, text) => ipcRenderer.send('screen:reply', reqId, text),
   sync: {
-    ...Object.fromEntries(['state', 'machines', 'connect', 'projects', 'enable', 'disable', 'now', 'resolve', 'history', 'restore']
+    ...Object.fromEntries(['state', 'machines', 'connect', 'projects', 'enable', 'disable', 'now', 'resolve', 'resolveNote', 'history', 'restore']
       .map(name => [name, (...args) => ipcRenderer.invoke(`sync:${name}`, ...args)])),
     activate: projectId => ipcRenderer.send('sync:activate', projectId),
     closed: (projectId, sessionId) => ipcRenderer.send('sync:closed', projectId, sessionId),

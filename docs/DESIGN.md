@@ -125,6 +125,12 @@ Save points carry a project's conversations and uncommitted code through a serve
   commits only this PC knows about, is open in another worktree, or if an ignored file is in the way
   (`read-tree` would overwrite it silently). Panes reopen with `--resume`, and a system prompt line
   gives the new path if it changed. Keep both copies the conversations under new session ids.
+- **Memory.** Claude Code keeps notes per repo in `projects/<main repo path>/memory`, shared by its worktrees.
+  Each repo's notes have a ref of their own, `refs/asterism/memory/<hash>`, apart from the code, so they can be
+  combined while a pane still waits for a choice. Each note is compared with what both PCs last had. One changed
+  on both is asked about: the server keeps the other PC's version and this PC keeps its own until then. `MEMORY.md`
+  changes on every PC, so it is combined by line. A memory folder that is missing, empty or at a new path is
+  treated as lost, since reading it as "all removed" would empty the other PCs. Only `.md` files are synced.
 - **Waking.** Input is dropped in main (`isHeld`) from suspend until the server has been checked, for 20 s at
   most, and while a version waits to be chosen.
 - **Connection.** Tailscale only. The address is read from `tailscale status --json` for every connection,
