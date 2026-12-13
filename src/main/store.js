@@ -24,7 +24,7 @@ const DEFAULTS = {
   // id -> { id, name, dir, layout, sync }. The layout (panes, tree, preset) is saved as you work.
   // `sync` is { id } of the project's repo on the sync server, when it has one.
   projects: {},
-  sync: { pcId: null, pcName: '', server: null }, // server: { nodeId, name, os, user, root }
+  sync: { pcId: null, pcName: '', server: null }, // server: { nodeId, name }
   syncState: {},                      // project id -> folder -> what was last saved and loaded
   lastSession: null,
   recentDirs: [],

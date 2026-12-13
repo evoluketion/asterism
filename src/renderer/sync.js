@@ -209,18 +209,15 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
     };
 
     const serverHtml = () => {
-      if (!editing) return `<div class="row"><span><b>${esc(state.server.name)}</b> <span class="muted">${esc(`${state.server.user} · ${state.server.root}`)}</span></span><span class="spacer"></span><button id="sy-edit">Change…</button></div>`;
-      if (!machines) return '<span class="muted">Looking for your machines…</span>';
-      const cur = state.server || {};
-      return `${machines.length ? `
+      if (!editing) return `<div class="row"><span>Server: <b>${esc(state.server.name)}</b></span><span class="spacer"></span><button id="sy-edit">Change…</button></div>`;
+      if (!machines) return '<span class="muted">Looking for Asterism Server on your tailnet…</span>';
+      const ready = machines.filter(x => x.serving);
+      return `${ready.length ? `
         <label>Server</label>
-        <select id="sy-node">${machines.map(x => `<option value="${esc(x.id)}" ${x.id === cur.nodeId ? 'selected' : ''} ${x.online ? '' : 'disabled'}>${esc(x.name)}${x.online ? '' : ' (offline)'}</option>`).join('')}</select>
-        <div class="row"><div style="flex:1"><label>Sign in as</label><input id="sy-user" spellcheck="false" value="${esc(cur.user || S.defaults.syncUser)}"></div>
-        <div style="flex:2"><label>Folder on the server</label><input id="sy-root" spellcheck="false" value="${esc(cur.root || S.defaults.syncRoot)}"></div></div>
+        <select id="sy-node">${ready.map(x => `<option value="${esc(x.id)}" ${x.id === state.server?.nodeId ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select>
         <label>This PC's name, shown on your other PCs</label>
-        <input id="sy-pc" maxlength="40" spellcheck="false" value="${esc(pcName)}">
-        <span class="muted" id="sy-needs"></span>` : '<span class="muted">No other machines found on your tailnet.</span>'}
-        <div class="actions">${state.server ? '<button id="sy-keep">Cancel</button>' : ''}<button id="sy-rescan">Look again</button>${machines.length ? '<button id="sy-connect" class="primary">Connect</button>' : ''}</div>`;
+        <input id="sy-pc" maxlength="40" spellcheck="false" value="${esc(pcName)}">` : problem ? '' : `<span class="muted">No machine on your tailnet is running Asterism Server. Open it on the machine that should keep your save points, then look again.${machines.length ? ` Checked: ${esc(machines.map(x => `${x.name}${x.online ? '' : ' (offline)'}`).join(', '))}.` : ''}</span>`}
+        <div class="actions">${state.server ? '<button id="sy-keep">Cancel</button>' : ''}<button id="sy-rescan">Look again</button>${ready.length ? '<button id="sy-connect" class="primary">Connect</button>' : ''}</div>`;
     };
 
     const projectHtml = () => {
@@ -244,7 +241,7 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
 
     function draw() {
       const m = $('#modal');
-      const typed = Object.fromEntries(['sy-node', 'sy-user', 'sy-root', 'sy-pc', 'sy-target'].map(id => [id, m.querySelector(`#${id}`)?.value]));
+      const typed = Object.fromEntries(['sy-node', 'sy-pc', 'sy-target'].map(id => [id, m.querySelector(`#${id}`)?.value]));
       const err = problem || state.error?.message;
       m.innerHTML = `<div class="sync-modal">
         <h2>Continue on another PC</h2>
@@ -255,21 +252,12 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
       const q = s => m.querySelector(s);
       const on = (s, fn) => { if (q(s)) q(s).onclick = fn; };
       for (const [id, v] of Object.entries(typed)) if (v && q(`#${id}`)) q(`#${id}`).value = v;
-      const picked = () => machines?.find(x => x.id === q('#sy-node')?.value);
-      const showNeeds = () => {
-        if (!q('#sy-needs')) return;
-        q('#sy-needs').innerHTML = /^windows/i.test(picked()?.os || '')
-          ? 'A Windows server needs Git for Windows, the OpenSSH server with Git\'s <code>bash.exe</code> as its default shell, and this PC\'s SSH key. The README has the commands.'
-          : 'The server needs git, and SSH turned on with <code>tailscale set --ssh</code>.';
-      };
-      showNeeds();
-      if (q('#sy-node')) q('#sy-node').onchange = showNeeds;
       on('#sy-close', closeModal);
       on('#sy-edit', () => { editing = true; draw(); loadMachines(); });
       on('#sy-keep', () => { editing = false; problem = null; draw(); });
       on('#sy-rescan', () => { machines = null; problem = null; draw(); loadMachines(); });
       on('#sy-connect', async () => {
-        const server = { nodeId: q('#sy-node').value, name: picked()?.name, os: picked()?.os, user: q('#sy-user').value, root: q('#sy-root').value, pcName: q('#sy-pc').value };
+        const server = { nodeId: q('#sy-node').value, name: machines.find(x => x.id === q('#sy-node').value)?.name, pcName: q('#sy-pc').value };
         q('#sy-connect').disabled = true;
         q('#sy-connect').textContent = 'Connecting…';
         const r = await api.sync.connect(server);

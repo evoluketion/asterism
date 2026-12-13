@@ -12,7 +12,6 @@ const { createToolHandler } = require('./mcp-tools');
 const { detectVariant } = require('./variant');
 const { hardenWebview, loadGuest, wireBrowserGuests } = require('./browser');
 const { SyncManager } = require('./sync');
-const { DEFAULT_ROOT } = require('./tailscale');
 
 /** How long quitting waits for the last save to reach the sync server. */
 const QUIT_SAVE_MS = 8000;
@@ -162,7 +161,7 @@ function registerIpc() {
     lastSession: store.data.lastSession,
     recentDirs: store.data.recentDirs,
     archive: store.data.archive,
-    defaults: { summaryPrompt: archive.SUMMARY_PROMPT, syncRoot: DEFAULT_ROOT, syncUser: require('os').userInfo().username },
+    defaults: { summaryPrompt: archive.SUMMARY_PROMPT },
     home: require('os').homedir(),
     platform: process.platform,
     version: app.getVersion(),

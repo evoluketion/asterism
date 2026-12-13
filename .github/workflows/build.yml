@@ -55,6 +55,9 @@ jobs:
           echo "conpty.node will load from $dir"
           test -f "$dir/conpty/conpty.dll" || { echo "::error::conpty.dll missing from $dir/conpty"; exit 1; }
 
+      - name: Build Asterism Server
+        run: npm run dist:${{ matrix.target }}-server
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: asterism-${{ matrix.target }}

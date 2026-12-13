@@ -77,7 +77,7 @@ async function run({ app, win, manager, store }) {
     const fake = path.join(__dirname, '..', '..', 'test', 'fake-claude.js');
     const node = process.env.ASTERISM_NODE || 'node';
     store.setSettings({ claudeCommand: `${node} ${fake}`, notifyDesktop: false, sound: false });
-    // Stand-ins for tailscale and ssh, first on the PATH before anything reads it.
+    // A stand-in for tailscale, first on the PATH before anything reads it.
     process.env.PATH = `${path.join(__dirname, '..', '..', 'test', 'fake-bin')}:${process.env.PATH}`;
     process.env.ASTERISM_MCP_OUT = path.join(out, 'mcp-out.json');
     const root = path.join(__dirname, '..', '..');
@@ -785,6 +785,7 @@ async function run({ app, win, manager, store }) {
   async function syncTest(claudeCfg) {
     const { SaveStore } = require('./savepoint');
     const { SyncManager } = require('./sync');
+    const { SyncServer } = require('../server/sync-server');
     const base = fs.realpathSync(fs.mkdtempSync(path.join(app.getPath('temp'), 'asterism-sync-')));
     const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' }).trim();
     const repo = path.join(base, 'shop');
@@ -794,8 +795,11 @@ async function run({ app, win, manager, store }) {
     git(repo, 'add', '.');
     git(repo, 'commit', '-qm', 'init');
     const net = path.join(base, 'status.json');
-    fs.writeFileSync(net, JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'laptop.tail.ts.net.' }, Peer: { a: { ID: 'n1', DNSName: 'homeserver.tail.ts.net.', OS: 'linux', Online: true, TailscaleIPs: ['100.64.0.2'] } } }));
+    fs.writeFileSync(net, JSON.stringify({ BackendState: 'Running', Self: { ID: 'n0', UserID: 1, DNSName: 'laptop.tail.ts.net.', TailscaleIPs: ['127.0.0.1'] }, Peer: { a: { ID: 'n1', UserID: 1, DNSName: 'homeserver.tail.ts.net.', Online: true, TailscaleIPs: ['127.0.0.1'] } } }));
     process.env.ASTERISM_FAKE_TAILSCALE = net;
+    process.env.ASTERISM_SYNC_PORT = '47399';
+    const syncServer = new SyncServer({ root: path.join(base, 'server root') });
+    fs.mkdirSync(syncServer.root);
 
     const click = sel => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
     const textOf = sel => js(`document.querySelector(${JSON.stringify(sel)})?.textContent || ''`);
@@ -811,9 +815,11 @@ async function run({ app, win, manager, store }) {
     fs.writeFileSync(path.join(repo, 'cart.js'), 'one\nuncommitted\n');
 
     await click('#btn-sync');
-    check('the sync window lists the machines on the tailnet', await waitFor(() => js(`document.querySelector('#sy-node')?.textContent === 'homeserver'`)), await textOf('#modal'));
+    check('with no server running, the sync window says to open it', await waitFor(() => js(`/No machine on your tailnet is running Asterism Server/.test(document.querySelector('#modal').textContent)`)), await textOf('#modal'));
+    await syncServer.start();
+    await click('#sy-rescan');
+    check('a running server is found on the tailnet', await waitFor(() => js(`document.querySelector('#sy-node')?.textContent === 'homeserver'`)), await textOf('#modal'));
     check('…and names this PC after its Tailscale name', await js(`document.querySelector('#sy-pc').value === 'laptop'`));
-    await js(`document.querySelector('#sy-root').value = ${JSON.stringify(path.join(base, 'server root'))}`);
     await shot('13-sync-setup.png');
     await click('#sy-connect');
     check('connecting offers to sync the project', await waitFor(() => js(`!!document.querySelector('#sy-enable:not(:disabled)')`)), await textOf('#modal'));
@@ -883,13 +889,12 @@ async function run({ app, win, manager, store }) {
     await shot('18-sync-history.png');
     await click('#sy-close');
 
-    process.env.ASTERISM_FAKE_SSH_ERROR = '# To authenticate, visit: https://login.tailscale.com/a/1';
+    await syncServer.stop();
     await click('#btn-sync');
     await waitFor(() => js(`!!document.querySelector('#sy-now:not(:disabled)')`));
     await click('#sy-now');
-    check('a browser check is explained', await waitFor(() => js(`/"check" to "accept"/.test(document.querySelector('.sync-problem')?.textContent || '')`)), await textOf('#modal'));
+    check('a server that has been closed is named', await waitFor(() => js(`/isn't answering on homeserver/.test(document.querySelector('.sync-problem')?.textContent || '')`)), await textOf('#modal'));
     await shot('19-sync-problem.png');
-    delete process.env.ASTERISM_FAKE_SSH_ERROR;
     await click('#sy-close');
     for (const p of [id2, other]) await js(`window.__asterismTest.closePane(${JSON.stringify(p)}, { force: true })`);
     fs.rmSync(base, { recursive: true, force: true });

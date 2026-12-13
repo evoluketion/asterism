@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+  <title>Asterism Server</title>
+  <link rel="stylesheet" href="../renderer/styles.css">
+  <link rel="stylesheet" href="server.css">
+</head>
+<body>
+  <main id="server">
+    <h1 id="name">Asterism Server</h1>
+    <section id="status" role="status"><i></i><div><b id="headline"></b><span id="detail"></span></div></section>
+    <section>
+      <h2>Folder for save points</h2>
+      <div class="row"><input id="root" spellcheck="false" aria-label="Folder for save points"><button id="browse">Browse…</button><button id="use" class="primary">Use</button></div>
+      <span id="error" class="hidden"></span>
+    </section>
+    <section>
+      <h2>Projects</h2>
+      <div id="projects"></div>
+    </section>
+    <footer><span id="clients"></span><span id="version"></span></footer>
+  </main>
+  <script type="module" src="ui.js"></script>
+</body>
+</html>

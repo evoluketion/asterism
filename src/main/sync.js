@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { SaveStore, SyncError } = require('./savepoint');
 const { readSession, writeSession } = require('./sessions');
-const { TailscaleServer, readStatus, PROJECT_ID } = require('./tailscale');
+const { RemoteServer, readStatus, isServing, PROJECT_ID } = require('./tailscale');
 
 const TICK_MS = 3 * 60000;
 const TURN_SETTLE_MS = 1500;   // Claude Code still appends to the transcript just after Stop
@@ -45,7 +45,7 @@ class SyncManager extends EventEmitter {
   constructor({ store, manager, dir, getEnv, pcName = os.hostname().split('.')[0], makeServer, wakeGapMs = WAKE_GAP_MS }) {
     super();
     Object.assign(this, { store, manager, dir, getEnv, hostName: pcName, wakeGapMs });
-    this.makeServer = makeServer || (server => new TailscaleServer({ server, stateDir: dir, getEnv }));
+    this.makeServer = makeServer || (server => new RemoteServer({ server, getEnv }));
     this.runtimes = new Map();
     this.active = null;
     this.turnTimer = null;
@@ -71,7 +71,8 @@ class SyncManager extends EventEmitter {
 
   async machines() {
     const { self, machines } = await readStatus(await this.getEnv());
-    return { pcName: this.config.pcName || self || this.hostName, machines };
+    const list = await Promise.all(machines.map(async ({ id, name, ip, online }) => ({ id, name, online, serving: online && await isServing(ip) })));
+    return { pcName: this.config.pcName || self.name || this.hostName, machines: list };
   }
 
   server() {
@@ -79,9 +80,9 @@ class SyncManager extends EventEmitter {
     return this.makeServer(this.config.server);
   }
 
-  async connect({ nodeId, name, os: system, user, root, pcName }) {
-    const server = { nodeId, name, os: system || '', user: String(user || '').trim(), root: String(root || '').trim() };
-    server.root = await this.makeServer(server).connect();
+  async connect({ nodeId, name, pcName }) {
+    const server = { nodeId, name };
+    await this.makeServer(server).connect();
     this.store.update({ sync: { ...this.config, server, pcName: String(pcName || '').trim().slice(0, 40) || this.pcName } });
     this.store.saveNow();
     this.changed();

@@ -1,19 +1,20 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
-const { run, cleanEnv, SyncError } = require('./savepoint');
-const { quotePosix } = require('./shell');
+const { run, SyncError } = require('./savepoint');
 
 const STATUS_TIMEOUT_MS = 8000;
-const EXEC_TIMEOUT_MS = 30000;
-const DEFAULT_ROOT = '~/asterism-sync';
+const REQUEST_TIMEOUT_MS = 15000;
+const PROBE_TIMEOUT_MS = 2000;
 
-const PROJECT_ID = /^[a-z0-9][a-z0-9-]*$/;
-const USER = /^[A-Za-z_][\w.-]*$/;
+const PROJECT_ID = /^[a-z0-9][a-z0-9-]{0,80}$/;
+/** Sent with every request. A web page can't add it, so a page open on a PC can't reach the server through it. */
+const HEADER = 'x-asterism';
 
-const CHECK_HELP = 'Tailscale wants a browser sign-in for SSH to this server, which would stop background saves. '
-  + 'In the Tailscale admin console, change the SSH rule for it from "check" to "accept".';
+/** Asterism Server's port, the same on every machine so there is nothing to configure. */
+const serverPort = () => Number(process.env.ASTERISM_SYNC_PORT) || 47310;
 
 /** Tailscale's own CLI, which its Windows installer doesn't always put on the PATH. */
 function tailscaleCommand(platform = process.platform, env = process.env) {
@@ -22,23 +23,26 @@ function tailscaleCommand(platform = process.platform, env = process.env) {
   return fs.existsSync(exe) ? exe : 'tailscale';
 }
 
-/** Reads `tailscale status --json` into this PC's name and the machines a server can be picked from. */
+/** Reads `tailscale status --json` into this machine and the others on the tailnet. */
 function parseStatus(json) {
-  const s = JSON.parse(json);
+  // User ids are 64-bit, more than a JS number holds exactly, and they decide who is let in.
+  const s = JSON.parse(json.replace(/"UserID":\s*(\d+)/g, '"UserID":"$1"'));
   if (s.BackendState === 'NeedsLogin' || s.BackendState === 'NeedsMachineAuth') throw new SyncError('signedout', 'Tailscale is signed out. Sign in to it, then try again.');
   if (s.BackendState !== 'Running') throw new SyncError('stopped', 'Tailscale is not connected. Turn it on, then try again.');
-  const nameOf = p => (p.DNSName || '').split('.')[0] || p.HostName || '';
-  const machines = Object.values(s.Peer || {}).map(p => ({
-    id: p.ID,
-    name: nameOf(p),
-    os: p.OS || '',
-    online: !!p.Online,
-    ip: (p.TailscaleIPs || []).find(ip => !ip.includes(':')) || (p.TailscaleIPs || [])[0] || null,
-  })).filter(m => m.id && m.ip);
-  return { self: nameOf(s.Self || {}), machines: machines.sort((a, b) => b.online - a.online || a.name.localeCompare(b.name)) };
+  const read = p => {
+    const ips = p.TailscaleIPs || [];
+    return {
+      id: p.ID, name: (p.DNSName || '').split('.')[0] || p.HostName || '', os: p.OS || '', online: !!p.Online, ips,
+      ip: ips.find(ip => !ip.includes(':')) || ips[0] || null,
+      // A tagged machine belongs to the tailnet, not to a person.
+      user: (p.Tags || []).length ? null : p.UserID ?? null,
+    };
+  };
+  const machines = Object.values(s.Peer || {}).map(read).filter(m => m.id && m.ip);
+  return { self: read(s.Self || {}), machines: machines.sort((a, b) => b.online - a.online || a.name.localeCompare(b.name)) };
 }
 
-async function readStatus(env) {
+async function readStatus(env = process.env) {
   let r;
   try {
     r = await run(tailscaleCommand(), ['status', '--json'], { env, timeoutMs: STATUS_TIMEOUT_MS });
@@ -52,38 +56,44 @@ async function readStatus(env) {
   }
 }
 
-/** Tailscale's own SSH server doesn't run on Windows, so a Windows server uses OpenSSH with a key. */
-const isWindows = server => /^windows/i.test(server.os || '');
+const hostPort = ip => `${ip.includes(':') ? `[${ip}]` : ip}:${serverPort()}`;
 
-/** Turns ssh's stderr into something the user can act on. */
-function sshError(text, server) {
-  const { name } = server;
-  if (/login\.tailscale\.com/.test(text)) return new SyncError('check', CHECK_HELP);
-  if (/host key verification failed|identification has changed/i.test(text)) return new SyncError('hostkey', `${name}'s SSH key changed. Connect to it again in sync settings to trust the new one.`);
-  if (/permission denied|tailnet policy does not permit|failed to look up local user/i.test(text)) {
-    return new SyncError('denied', `${name} refused the sign-in. Check the user name, and that ${isWindows(server) ? 'this PC\'s SSH key is in the server\'s authorized keys' : '"tailscale set --ssh" is on there'}.`);
-  }
-  if (/is not recognized/i.test(text)) return new SyncError('server', `${name} needs Git for Windows, with its bash.exe set as the OpenSSH default shell.`);
-  if (isWindows(server) && /connection refused/i.test(text)) return new SyncError('offline', `${name} isn't accepting SSH. Check that its OpenSSH server (sshd) is running.`);
-  if (/timed out|no route to host|connection refused|network is unreachable|connection closed|connection reset|could not resolve/i.test(text)) return new SyncError('offline', `Could not reach ${name}.`);
-  return null;
+/** One JSON request to an Asterism Server. No proxy is used, so it stays on the tailnet. */
+function request(ip, method, pathname, { body, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body && JSON.stringify(body);
+    const req = http.request({
+      host: ip, port: serverPort(), method, path: pathname, agent: false, signal: AbortSignal.timeout(timeoutMs),
+      headers: { [HEADER]: '1', ...(data ? { 'content-type': 'application/json', 'content-length': Buffer.byteLength(data) } : {}) },
+    }, res => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', d => { text += d; });
+      res.on('error', reject);
+      res.on('end', () => {
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        resolve({ status: res.statusCode, json });
+      });
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
 }
 
-/** A `~` path must reach the server's shell outside quotes to expand. */
-function remotePath(p) {
-  if (p === '~') return '"$HOME"';
-  return p.startsWith('~/') ? `"$HOME"/${quotePosix(p.slice(2))}` : quotePosix(p);
+/** Whether Asterism Server answers on a machine. */
+async function isServing(ip) {
+  try { return (await request(ip, 'GET', '/hello', { timeoutMs: PROBE_TIMEOUT_MS })).json?.app === 'asterism-server'; } catch { return false; }
 }
 
 /**
- * The sync server: git and SSH to one machine on the tailnet. Its address always comes from
- * Tailscale's status, so a connection can't leave the tailnet.
+ * Asterism Server on one machine of the tailnet. Its address always comes from Tailscale's status,
+ * so a connection can't leave the tailnet.
  */
-class TailscaleServer {
-  constructor({ server, stateDir, getEnv }) {
+class RemoteServer {
+  constructor({ server, getEnv }) {
     this.server = server;
-    this.knownHosts = path.join(stateDir, 'known_hosts');
-    this.getEnv = async () => Object.fromEntries(Object.entries(await getEnv()).filter(([k]) => !k.startsWith('GIT_')));
+    this.getEnv = getEnv;
   }
 
   async address() {
@@ -93,43 +103,24 @@ class TailscaleServer {
     return m.ip;
   }
 
-  sshOptions() {
-    if (!USER.test(this.server.user || '')) throw new SyncError('denied', 'Enter the user to sign in as on the server.');
-    fs.mkdirSync(path.dirname(this.knownHosts), { recursive: true });
-    return [
-      'BatchMode=yes', 'ConnectTimeout=10', 'ServerAliveInterval=10', 'ServerAliveCountMax=3', 'ControlMaster=no', 'ControlPath=none',
-      'StrictHostKeyChecking=accept-new', `UserKnownHostsFile="${this.knownHosts.split(path.sep).join('/')}"`,
-    ].flatMap(o => ['-o', o]);
-  }
+  unreachable() { return new SyncError('offline', `Asterism Server isn't answering on ${this.server.name}. Check that it's open there.`); }
 
-  watch() { return err => (/login\.tailscale\.com/.test(err) ? new SyncError('check', CHECK_HELP) : null); }
-
-  /** Runs a POSIX shell script on the server and resolves its stdout. It goes over stdin because Windows' sshd mangles quotes in a command. */
-  async exec(script) {
+  async call(method, pathname, body) {
     const ip = await this.address();
-    const r = await run('ssh', [...this.sshOptions(), '-T', `${this.server.user}@${ip}`, 'sh -s'],
-      { input: `${script}\n`, env: cleanEnv(await this.getEnv()), timeoutMs: EXEC_TIMEOUT_MS, watch: this.watch() })
-      .catch(e => { throw e.code === 'ENOENT' ? new SyncError('nossh', 'ssh is not installed, or not on the PATH.') : e; });
-    if (r.code !== 0) throw sshError(r.err, this.server) || new SyncError('server', r.err || `${this.server.name} answered with an error.`);
-    return r.out.toString('utf8').trim();
+    const { status, json } = await request(ip, method, pathname, { body }).catch(() => { throw this.unreachable(); });
+    if (status === 403) throw new SyncError('denied', json?.error || `${this.server.name} refused this PC.`);
+    if (status !== 200 || !json) throw new SyncError('server', json?.error || `${this.server.name} answered with an error.`);
+    return json;
   }
 
-  /** Forgets the server's old SSH key, makes the root folder and resolves its full path. */
   async connect() {
-    fs.rmSync(this.knownHosts, { force: true });
-    const root = remotePath((this.server.root || '').trim() || DEFAULT_ROOT);
-    return this.exec(`command -v git >/dev/null || { echo "git is not installed on the server" >&2; exit 1; }; umask 077; mkdir -p ${root} && cd ${root} && pwd -P`);
+    const hello = await this.call('GET', '/hello');
+    if (hello.app !== 'asterism-server') throw new SyncError('server', `${this.server.name} isn't running Asterism Server.`);
+    return hello;
   }
 
-  async listProjects() {
-    const out = await this.exec(`cd ${quotePosix(this.server.root)} 2>/dev/null || exit 0; for d in *.git; do [ -d "$d" ] || continue; printf '%s\\t%s\\n' "\${d%.git}" "$(git -C "$d" config asterism.name)"; done`);
-    return out.split('\n').filter(Boolean).map(l => l.split('\t')).map(([id, name]) => ({ id, name: name || id })).filter(p => PROJECT_ID.test(p.id));
-  }
-
-  async createProject(id, name) {
-    if (!PROJECT_ID.test(id)) throw new SyncError('server', `Bad project id "${id}"`);
-    await this.exec(`umask 077; cd ${quotePosix(this.server.root)} && git init -q --bare ${id}.git && git -C ${id}.git config asterism.name ${quotePosix(name)}`);
-  }
+  async listProjects() { return (await this.call('GET', '/projects')).projects.filter(p => PROJECT_ID.test(p.id)); }
+  async createProject(id, name) { await this.call('POST', '/projects', { id, name }); }
 
   /** The project's repo, for `SaveStore.fetch` and `push`. Every call checks the address again. */
   repo(id) {
@@ -139,13 +130,17 @@ class TailscaleServer {
       url: null,
       async git(fn) {
         const ip = await self.address();
-        const dir = self.server.root.split('/').map(encodeURIComponent).join('/');
-        repo.url = `ssh://${self.server.user}@${ip.includes(':') ? `[${ip}]` : ip}${dir}/${id}.git`;
-        const env = { ...await self.getEnv(), GIT_SSH_COMMAND: ['ssh', ...self.sshOptions().map(quotePosix)].join(' '), GIT_SSH_VARIANT: 'ssh' };
-        try { return await fn({ env, watch: self.watch() }); } catch (e) {
+        repo.url = `http://${hostPort(ip)}/git/${id}.git`;
+        const config = { 'http.extraHeader': `${HEADER}: 1`, 'http.proxy': '', 'http.followRedirects': 'false', 'credential.helper': '', 'http.lowSpeedLimit': '1', 'http.lowSpeedTime': '60' };
+        const env = { GIT_CONFIG_COUNT: String(Object.keys(config).length) };
+        Object.entries(config).forEach(([k, v], i) => { env[`GIT_CONFIG_KEY_${i}`] = k; env[`GIT_CONFIG_VALUE_${i}`] = v; });
+        const { PATH } = await self.getEnv();
+        try { return await fn({ env: { ...(PATH ? { PATH } : {}), ...env } }); } catch (e) {
           if (e.kind !== 'git') throw e;
-          if (/does not appear to be a git repository|not found/i.test(e.message)) throw new SyncError('gone', 'This project is no longer on the server.');
-          throw sshError(e.message, self.server) || e;
+          if (/returned error: 404|not found/i.test(e.message)) throw new SyncError('gone', 'This project is no longer on the server.');
+          if (/returned error: 403/.test(e.message)) throw new SyncError('denied', `${self.server.name} refused this PC.`);
+          if (/failed to connect|couldn't connect|could not connect|connection refused|timed out|empty reply|connection was reset|recv failure|too slow|early eof|hung up/i.test(e.message)) throw self.unreachable();
+          throw e;
         }
       },
     };
@@ -153,4 +148,4 @@ class TailscaleServer {
   }
 }
 
-module.exports = { TailscaleServer, readStatus, parseStatus, sshError, remotePath, tailscaleCommand, DEFAULT_ROOT, PROJECT_ID, USER };
+module.exports = { RemoteServer, readStatus, parseStatus, isServing, tailscaleCommand, serverPort, hostPort, PROJECT_ID, HEADER };

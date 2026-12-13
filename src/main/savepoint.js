@@ -37,15 +37,15 @@ function cleanEnv(extra = {}) {
   };
 }
 
-/** Stops a program and what it started: git leaves its ssh running otherwise. */
+/** Stops a program and what it started: git leaves its network helper running otherwise. */
 function killTree(child) {
   if (!child.pid) return;
   if (process.platform === 'win32') { spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on('error', () => child.kill()); return; }
   try { process.kill(-child.pid, 'SIGTERM'); } catch { child.kill(); }
 }
 
-/** Runs a program, resolving { code, out, err }. `watch(stderr)` may return an error to stop it with. */
-function run(cmd, args, { cwd, env, input, timeoutMs = LOCAL_TIMEOUT_MS, watch } = {}) {
+/** Runs a program, resolving { code, out, err }. */
+function run(cmd, args, { cwd, env, input, timeoutMs = LOCAL_TIMEOUT_MS } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
     const out = [];
@@ -53,11 +53,7 @@ function run(cmd, args, { cwd, env, input, timeoutMs = LOCAL_TIMEOUT_MS, watch }
     const stop = e => { clearTimeout(timer); killTree(child); reject(e); };
     const timer = setTimeout(() => stop(new SyncError('timeout', `${path.basename(cmd)} took too long`)), timeoutMs);
     child.stdout.on('data', d => out.push(d));
-    child.stderr.on('data', d => {
-      err = (err + d).slice(-64 * 1024);
-      const e = watch && watch(err);
-      if (e) stop(e);
-    });
+    child.stderr.on('data', d => { err = (err + d).slice(-64 * 1024); });
     child.stdin.on('error', () => {});
     child.on('error', e => { clearTimeout(timer); reject(e); });
     child.on('close', code => {

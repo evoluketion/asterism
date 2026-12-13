@@ -128,10 +128,13 @@ Save points carry a project's conversations and uncommitted code through a serve
 - **Waking.** Input is dropped in main (`isHeld`) from suspend until the server has been checked, for 20 s at
   most, and while a version waits to be chosen.
 - **Connection.** Tailscale only. The address is read from `tailscale status --json` for every connection,
-  so it can't leave the tailnet. ssh runs in batch mode with its own known_hosts. Scripts go to
-  `sh -s` over stdin, because Windows' sshd mangles quotes in a command; a Windows server needs Git Bash as
-  its OpenSSH default shell, for this and for git's own `git-upload-pack '<path>'`. Tailscale's "check"
-  mode shows as a login URL on stderr, which stops the call with an explanation.
+  so it can't leave the tailnet, and proxies are turned off.
+- **Asterism Server** (`src/server`) is a separate Electron app that serves the bare repos over git's HTTP
+  protocol, by running `git upload-pack` and `receive-pack --stateless-rpc`. It polls Tailscale every 5 s, listens
+  only on the machine's own tailnet address, and closes when Tailscale drops. Tailscale encrypts the
+  traffic and proves the source address, so the server lets in a machine when its Tailscale user is its own.
+  Tagged machines have no user and are refused. Browsers are kept out by a required `x-asterism` header, the
+  `Host` check and refusing any `Origin`.
 - A pane missing from the window is carried over into the next save point. Only closing it on purpose,
   or turning its sync off, drops it.
 
