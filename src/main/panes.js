@@ -2,7 +2,6 @@
 
 const { EventEmitter } = require('events');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const pty = require('node-pty');
 const { PaneStatus } = require('./status');
@@ -10,6 +9,7 @@ const claudeConfig = require('./claude-config');
 const shell = require('./shell');
 const git = require('./git');
 const github = require('./github');
+const { projectsRoot } = require('./sessions');
 
 // Electron's fs treats paths inside app.asar as folders, but the shell can't chdir into them.
 const realFs = (() => { try { return require('original-fs'); } catch { return fs; } })();
@@ -261,7 +261,7 @@ class PaneManager extends EventEmitter {
 // <config>/projects/<folder>/<id>.jsonl. If that folder can't be read, assume the session exists.
 function sessionSaved(id) {
   if (!id || !/^[\w-]+$/.test(id)) return false;
-  const root = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+  const root = projectsRoot();
   let dirs;
   try { dirs = fs.readdirSync(root); } catch { return true; }
   return dirs.some(d => fs.existsSync(path.join(root, d, `${id}.jsonl`)));
