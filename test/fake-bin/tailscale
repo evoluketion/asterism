@@ -1,0 +1,3 @@
+#!/usr/bin/env node
+// Stand-in for the Tailscale CLI: prints the status JSON in $ASTERISM_FAKE_TAILSCALE.
+process.stdout.write(require('fs').readFileSync(process.env.ASTERISM_FAKE_TAILSCALE, 'utf8'));
