@@ -22,22 +22,23 @@ function tailscaleCommand(platform = process.platform, env = process.env) {
   return fs.existsSync(exe) ? exe : 'tailscale';
 }
 
-/** Reads `tailscale status --json` into the machines a server can be picked from. */
+/** Reads `tailscale status --json` into this PC's name and the machines a server can be picked from. */
 function parseStatus(json) {
   const s = JSON.parse(json);
   if (s.BackendState === 'NeedsLogin' || s.BackendState === 'NeedsMachineAuth') throw new SyncError('signedout', 'Tailscale is signed out. Sign in to it, then try again.');
   if (s.BackendState !== 'Running') throw new SyncError('stopped', 'Tailscale is not connected. Turn it on, then try again.');
+  const nameOf = p => (p.DNSName || '').split('.')[0] || p.HostName || '';
   const machines = Object.values(s.Peer || {}).map(p => ({
     id: p.ID,
-    name: (p.DNSName || '').split('.')[0] || p.HostName,
+    name: nameOf(p),
     os: p.OS || '',
     online: !!p.Online,
     ip: (p.TailscaleIPs || []).find(ip => !ip.includes(':')) || (p.TailscaleIPs || [])[0] || null,
   })).filter(m => m.id && m.ip);
-  return machines.sort((a, b) => b.online - a.online || a.name.localeCompare(b.name));
+  return { self: nameOf(s.Self || {}), machines: machines.sort((a, b) => b.online - a.online || a.name.localeCompare(b.name)) };
 }
 
-async function listMachines(env) {
+async function readStatus(env) {
   let r;
   try {
     r = await run(tailscaleCommand(), ['status', '--json'], { env, timeoutMs: STATUS_TIMEOUT_MS });
@@ -78,7 +79,7 @@ class TailscaleServer {
   }
 
   async address() {
-    const m = (await listMachines(await this.getEnv())).find(x => x.id === this.server.nodeId);
+    const m = (await readStatus(await this.getEnv())).machines.find(x => x.id === this.server.nodeId);
     if (!m) throw new SyncError('gone', `${this.server.name} is no longer on your tailnet.`);
     if (!m.online) throw new SyncError('offline', `${this.server.name} is offline.`);
     return m.ip;
@@ -144,4 +145,4 @@ class TailscaleServer {
   }
 }
 
-module.exports = { TailscaleServer, listMachines, parseStatus, sshError, remotePath, tailscaleCommand, DEFAULT_ROOT, PROJECT_ID, USER };
+module.exports = { TailscaleServer, readStatus, parseStatus, sshError, remotePath, tailscaleCommand, DEFAULT_ROOT, PROJECT_ID, USER };

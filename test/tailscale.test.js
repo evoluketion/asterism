@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { TailscaleServer, parseStatus, sshError, remotePath, listMachines } = require('../src/main/tailscale');
+const { TailscaleServer, parseStatus, sshError, remotePath, readStatus } = require('../src/main/tailscale');
 const { SaveStore } = require('../src/main/savepoint');
 const { hasGit, sh, tmpDir, makeRepo } = require('./sync-helpers');
 
@@ -21,7 +21,11 @@ function fakeNet(t, json = status(), env = {}) {
 }
 
 test('machines come from the status, online first, with their IPv4 address', () => {
-  assert.deepEqual(parseStatus(status()).map(m => [m.id, m.name, m.online, m.ip]), [['n1', 'server', true, '100.64.0.2'], ['n2', 'attic', false, '100.64.0.2']]);
+  assert.deepEqual(parseStatus(status()).machines.map(m => [m.id, m.name, m.online, m.ip]), [['n1', 'server', true, '100.64.0.2'], ['n2', 'attic', false, '100.64.0.2']]);
+});
+
+test('this PC is named as on the tailnet', () => {
+  assert.equal(parseStatus(status({ Self: peer('n0', 'laptop', { HostName: 'changes.with.the.isp' }) })).self, 'laptop');
 });
 
 test('a signed-out or stopped Tailscale is named', () => {
@@ -43,7 +47,7 @@ test('a home path expands on the server and everything else is quoted', () => {
 });
 
 test('a missing Tailscale is reported', async () => {
-  await assert.rejects(listMachines({ PATH: '/nonexistent', Path: '/nonexistent', ProgramFiles: '/nonexistent' }), { kind: 'missing' });
+  await assert.rejects(readStatus({ PATH: '/nonexistent', Path: '/nonexistent', ProgramFiles: '/nonexistent' }), { kind: 'missing' });
 });
 
 posixTest('connect, create, list, push and fetch work through ssh', async t => {

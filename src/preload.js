@@ -38,6 +38,13 @@ contextBridge.exposeInMainWorld('asterism', {
   browserLoad: (guestId, url) => ipcRenderer.invoke('browser:load', guestId, url),
   openDir: id => ipcRenderer.send('open:dir', id),
   screenReply: (reqId, text) => ipcRenderer.send('screen:reply', reqId, text),
+  sync: {
+    ...Object.fromEntries(['state', 'machines', 'connect', 'projects', 'enable', 'disable', 'now', 'resolve', 'history', 'restore']
+      .map(name => [name, (...args) => ipcRenderer.invoke(`sync:${name}`, ...args)])),
+    activate: projectId => ipcRenderer.send('sync:activate', projectId),
+    closed: (projectId, sessionId) => ipcRenderer.send('sync:closed', projectId, sessionId),
+    onState: on('sync:state'),
+  },
   onData: on('pane:data'),
   onStatus: on('pane:status'),
   onExit: on('pane:exit'),

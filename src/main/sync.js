@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { SaveStore, SyncError } = require('./savepoint');
 const { readSession, writeSession } = require('./sessions');
-const { TailscaleServer, listMachines, PROJECT_ID } = require('./tailscale');
+const { TailscaleServer, readStatus, PROJECT_ID } = require('./tailscale');
 
 const TICK_MS = 3 * 60000;
 const TURN_SETTLE_MS = 1500;   // Claude Code still appends to the transcript just after Stop
@@ -42,9 +42,9 @@ function validFolder(rel) {
 
 /** Keeps the active project's panes and code in step with its save points on the sync server. */
 class SyncManager extends EventEmitter {
-  constructor({ store, manager, dir, getEnv, pcName = os.hostname(), makeServer, wakeGapMs = WAKE_GAP_MS }) {
+  constructor({ store, manager, dir, getEnv, pcName = os.hostname().split('.')[0], makeServer, wakeGapMs = WAKE_GAP_MS }) {
     super();
-    Object.assign(this, { store, manager, dir, getEnv, pcName, wakeGapMs });
+    Object.assign(this, { store, manager, dir, getEnv, hostName: pcName, wakeGapMs });
     this.makeServer = makeServer || (server => new TailscaleServer({ server, stateDir: dir, getEnv }));
     this.runtimes = new Map();
     this.active = null;
@@ -66,17 +66,23 @@ class SyncManager extends EventEmitter {
   // ---------- Server and projects ----------
 
   get config() { return this.store.data.sync; }
-  machines() { return this.getEnv().then(listMachines); }
+  /** What other PCs see this one as. Hostnames can change with the network, so Tailscale's name is offered at setup. */
+  get pcName() { return this.config.pcName || this.hostName; }
+
+  async machines() {
+    const { self, machines } = await readStatus(await this.getEnv());
+    return { pcName: this.config.pcName || self || this.hostName, machines };
+  }
 
   server() {
     if (!this.config.server) throw new SyncError('setup', 'Pick a sync server first.');
     return this.makeServer(this.config.server);
   }
 
-  async connect({ nodeId, name, user, root }) {
+  async connect({ nodeId, name, user, root, pcName }) {
     const server = { nodeId, name, user: String(user || '').trim(), root: String(root || '').trim() };
     server.root = await this.makeServer(server).connect();
-    this.store.update({ sync: { ...this.config, server } });
+    this.store.update({ sync: { ...this.config, server, pcName: String(pcName || '').trim().slice(0, 40) || this.pcName } });
     this.store.saveNow();
     this.changed();
     this.sync();

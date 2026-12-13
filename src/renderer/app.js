@@ -6,6 +6,7 @@ import { SearchAddon } from '../../node_modules/@xterm/addon-search/lib/addon-se
 import * as L from './layout.js';
 import { THEMES, getTheme, cssVars, termTheme } from './themes.js';
 import { toUrl, HOME_URL } from './url.js';
+import { createSync } from './sync.js';
 
 const api = window.asterism;
 const $ = sel => document.querySelector(sel);
@@ -52,7 +53,9 @@ async function newPane(opts = {}) {
     return null;
   }
   const view = attachTerminal(paneFrame(snap));
+  view.syncOff = !!opts.syncOff;
   S.panes.set(snap.id, view);
+  sync.updatePane(view);
   const early = S.pending.get(snap.id);
   if (early) { view.term.write(early); S.pending.delete(snap.id); }
   placePane(snap.id, opts);
@@ -146,6 +149,7 @@ function paneFrame(snap) {
 function attachTerminal(view) {
   const { el, bar, status: snap } = view;
   bar.querySelector('.zoom').insertAdjacentHTML('beforebegin', `
+      <button class="pane-btn sync hidden"></button>
       <button class="pane-btn restart hidden" title="Start Claude again, resuming this conversation">↻ Claude</button>
       <button class="pane-btn diff" title="Git diff (Ctrl+Shift+D)">±</button>
       <button class="pane-btn prs" title="Pull requests (Ctrl+Shift+P)">⇄</button>
@@ -191,7 +195,7 @@ function attachTerminal(view) {
       const cwd = s.kind === 'claude' ? (s.startCwd || view.launch.cwd) : view.launch.cwd;
       const args = s.kind === view.launch.kind ? view.launch.args : [];
       // A default name is saved as null so the restored pane follows its folder again.
-      return { kind: s.kind, name: s.autoName ? null : s.name, cwd, args, sessionId: s.sessionId || null };
+      return { kind: s.kind, name: s.autoName ? null : s.name, cwd, args, sessionId: s.sessionId || null, ...(view.syncOff ? { syncOff: true } : {}) };
     },
     setTheme(theme) { term.options.theme = termTheme(theme); },
     setFont() {
@@ -201,6 +205,7 @@ function attachTerminal(view) {
     },
   });
 
+  bar.querySelector('.sync').addEventListener('click', e => { e.stopPropagation(); sync.panePopover(view); });
   bar.querySelector('.restart').addEventListener('click', e => { e.stopPropagation(); restartPane(view.id); });
   wireOverlay(view, el.querySelector('.pane-diff'), loadDiff);
   bar.querySelector('.diff').addEventListener('click', e => { e.stopPropagation(); toggleDiff(view.id); });
@@ -410,6 +415,7 @@ function closePane(id, { force = false } = {}) {
   if (!force && !confirmClose(view)) return;
   const order = L.leafIds(S.tree);
   const idx = order.indexOf(id);
+  if (S.project && view.status.sessionId) api.sync.closed(S.project, view.status.sessionId);
   disposeView(id);
   S.tree = L.removePane(S.tree, id);
   if (S.zoomed === id) S.zoomed = null;
@@ -468,7 +474,7 @@ async function restartPane(id) {
   const cwd = kind === 'claude' ? (s.startCwd || view.launch.cwd) : view.launch.cwd;
   const resume = kind === 'claude' ? s.sessionId : null;
   const args = kind === view.launch.kind ? view.launch.args : [];
-  const created = await newPane({ kind, name: s.autoName ? null : s.name, cwd, args, resume, replace: id });
+  const created = await newPane({ kind, name: s.autoName ? null : s.name, cwd, args, resume, replace: id, syncOff: view.syncOff });
   if (!created) view.restarting = false;
 }
 
@@ -1200,6 +1206,7 @@ api.onStatus((id, snap) => {
   const prev = v.status.state;
   v.status = snap;
   updateBar(v);
+  sync.updatePane(v);
   attention(v, prev);
   updateWaiting();
   scheduleSessionSave();
@@ -1275,7 +1282,7 @@ async function openLayout(ws, { resume }) {
   try {
     for (const p of ws.panes) {
       if (p.kind === 'browser') { ids.push(newBrowserPane({ url: toUrl(p.url).url || 'about:blank', name: p.name })); continue; }
-      ids.push(await newPane({ kind: p.kind, name: p.name, cwd: p.cwd, args: p.args || [], resume: resume && p.kind === 'claude' ? p.sessionId : null }));
+      ids.push(await newPane({ kind: p.kind, name: p.name, cwd: p.cwd, args: p.args || [], resume: resume && p.kind === 'claude' ? p.sessionId : null, syncOff: p.syncOff }));
     }
   } finally {
     S.restoring = false;
@@ -1316,6 +1323,7 @@ function updateProjectUi() {
   b.title = p ? `Project ${p.name}: new Claude panes start in ${p.dir}` : 'Projects';
   b.classList.toggle('in-project', !!p);
   document.title = p ? `${p.name} · ${S.appName}` : S.appName;
+  api.sync.activate(S.project);
 }
 
 function busyCount() {
@@ -1326,7 +1334,7 @@ function busyCount() {
 // project's panes come back with their conversations resumed.
 async function openProject(id) {
   const proj = S.projects[id];
-  if (!proj || id === S.project) return;
+  if (!proj || id === S.project || sync.resolving()) return;
   if (S.panes.size && !S.project && !confirm(`Close the ${S.panes.size} open pane(s)? They aren't in a project, so they won't be kept.`)) return;
   const busy = busyCount();
   if (busy && S.project && !confirm(`${busy} pane(s) are still busy. Switching projects stops them. Continue?`)) return;
@@ -1339,7 +1347,7 @@ async function openProject(id) {
 }
 
 function leaveProject() {
-  if (!S.project) return;
+  if (!S.project || sync.resolving()) return;
   const busy = busyCount();
   if (busy && !confirm(`${busy} pane(s) are still busy. Leaving the project stops them. Continue?`)) return;
   flushSession();
@@ -1349,11 +1357,12 @@ function leaveProject() {
   renderLayout();
 }
 
-async function createProject({ name, dir, adopt }) {
+async function createProject({ name, dir, adopt, beforeOpen }) {
   dir = dir.trim();
   name = name.trim() || baseName(dir) || 'project';
   const res = await api.saveProject({ name, dir, layout: null });
   S.projects = res.projects;
+  if (beforeOpen) await beforeOpen(res.id);
   if (adopt) {
     // The open panes become the project's panes.
     S.project = res.id;
@@ -1906,6 +1915,7 @@ function buildToolbar() {
   $('#btn-new-shell').onclick = () => newPanePopover('shell', $('#btn-new-shell'));
   $('#btn-new-browser').onclick = () => newBrowserPane();
   $('#btn-project').onclick = () => (popoverOpen() ? hidePopover() : projectsPopover());
+  $('#btn-sync').onclick = () => { hidePopover(); sync.modal(); };
   $('#btn-settings').onclick = settingsModal;
   $('#waiting').onclick = jumpToWaiting;
   $('#empty-new').onclick = () => (projectDir() ? newPane({ kind: 'claude', cwd: projectDir() }) : newPanePopover('claude', $('#empty-new')));
@@ -1914,6 +1924,8 @@ function buildToolbar() {
 
 // Refresh the "for 2m" timers on chips.
 setInterval(() => { for (const v of S.panes.values()) updateBar(v); updateWaiting(); }, 5000);
+
+const sync = createSync({ S, api, $, esc, toast, newPane, createProject, showPopover, hidePopover, flushSession, shortPath, oneLine });
 
 // ---------- Boot ----------
 
@@ -1932,6 +1944,7 @@ setInterval(() => { for (const v of S.panes.values()) updateBar(v); updateWaitin
   });
   $('.brand').textContent = S.appName;
   buildToolbar();
+  sync.start();
   wireToolbarPeek();
   applyTheme();
   applyToolbarHidden();
@@ -1941,7 +1954,7 @@ setInterval(() => { for (const v of S.panes.values()) updateBar(v); updateWaitin
   if (init.test) {
     window.__asterismTest = {
       newPane, newBrowserPane, newPanePopover, applyTheme, settingsModal, setPreset, focusPane, setPeek, closePane, jumpToWaiting, toggleZoom, toggleDiff, togglePrs, openLayout, serializeLayout,
-      openProject, leaveProject, createProject, projectsPopover, completedModal, parkedModal,
+      openProject, leaveProject, createProject, projectsPopover, syncModal: () => sync.modal(), completedModal, parkedModal,
       state: () => ({
         order: L.leafIds(S.tree), focused: S.focused, preset: S.preset, zoomed: S.zoomed, project: S.project,
         panes: [...S.panes.values()].map(v => ({

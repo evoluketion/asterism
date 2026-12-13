@@ -31,6 +31,7 @@ async function run({ app, win, manager, store }) {
     await new Promise(r => srv.listen(0, '127.0.0.1', r));
     return { url: `http://127.0.0.1:${srv.address().port}${pathname}`, close: () => srv.close() };
   };
+  const { powerMonitor } = require('electron');
   const stateOf = id => manager.get(id) && manager.get(id).status.state;
   const type = (id, s) => manager.panes.get(id).proc.write(s); // bypasses input acknowledgement
   /** Runs fn with the file manager stubbed out, returning the folders it was asked to open. */
@@ -76,6 +77,8 @@ async function run({ app, win, manager, store }) {
     const fake = path.join(__dirname, '..', '..', 'test', 'fake-claude.js');
     const node = process.env.ASTERISM_NODE || 'node';
     store.setSettings({ claudeCommand: `${node} ${fake}`, notifyDesktop: false, sound: false });
+    // Stand-ins for tailscale and ssh, first on the PATH before anything reads it.
+    process.env.PATH = `${path.join(__dirname, '..', '..', 'test', 'fake-bin')}:${process.env.PATH}`;
     process.env.ASTERISM_MCP_OUT = path.join(out, 'mcp-out.json');
     const root = path.join(__dirname, '..', '..');
     // Claude only writes a transcript once a conversation has a message; resume checks for it.
@@ -775,6 +778,121 @@ async function run({ app, win, manager, store }) {
       await js(`window.__asterismTest.closePane(${JSON.stringify(resumed)}, { force: true })`);
       await setSummaries(false);
     }
+    if (process.platform !== 'win32') await syncTest(claudeCfg);
+  }
+
+  /** Syncs a project through a stand-in tailnet, with this code playing the part of a second PC. */
+  async function syncTest(claudeCfg) {
+    const { SaveStore } = require('./savepoint');
+    const { SyncManager } = require('./sync');
+    const base = fs.realpathSync(fs.mkdtempSync(path.join(app.getPath('temp'), 'asterism-sync-')));
+    const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-C', cwd, ...a], { encoding: 'utf8' }).trim();
+    const repo = path.join(base, 'shop');
+    fs.mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    fs.writeFileSync(path.join(repo, 'cart.js'), 'one\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'init');
+    const net = path.join(base, 'status.json');
+    fs.writeFileSync(net, JSON.stringify({ BackendState: 'Running', Self: { DNSName: 'laptop.tail.ts.net.' }, Peer: { a: { ID: 'n1', DNSName: 'homeserver.tail.ts.net.', OS: 'linux', Online: true, TailscaleIPs: ['100.64.0.2'] } } }));
+    process.env.ASTERISM_FAKE_TAILSCALE = net;
+
+    const click = sel => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    const textOf = sel => js(`document.querySelector(${JSON.stringify(sel)})?.textContent || ''`);
+    const transcript = sid => path.join(claudeCfg, 'projects', 'fake', `${sid}.jsonl`);
+    const say = (sid, uuid, text) => fs.appendFileSync(transcript(sid), JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: text } }) + '\n');
+    const tone = id => js(`document.querySelector('.pane[data-id="${id}"] .pane-btn.sync').dataset.tone`);
+
+    await js(`window.__asterismTest.createProject({ name: 'shop', dir: ${JSON.stringify(repo)}, adopt: false })`);
+    const id = await js(`window.__asterismTest.newPane(${JSON.stringify({ kind: 'claude', name: 'cart', cwd: repo })})`);
+    await waitFor(() => stateOf(id) === 'idle');
+    const sid = manager.get(id).status.sessionId;
+    say(sid, 'u1', 'fix the cart total');
+    fs.writeFileSync(path.join(repo, 'cart.js'), 'one\nuncommitted\n');
+
+    await click('#btn-sync');
+    check('the sync window lists the machines on the tailnet', await waitFor(() => js(`document.querySelector('#sy-node')?.textContent === 'homeserver'`)), await textOf('#modal'));
+    check('…and names this PC after its Tailscale name', await js(`document.querySelector('#sy-pc').value === 'laptop'`));
+    await js(`document.querySelector('#sy-root').value = ${JSON.stringify(path.join(base, 'server root'))}`);
+    await shot('13-sync-setup.png');
+    await click('#sy-connect');
+    check('connecting offers to sync the project', await waitFor(() => js(`!!document.querySelector('#sy-enable:not(:disabled)')`)), await textOf('#modal'));
+    await click('#sy-enable');
+    check('turning sync on saves the pane\'s folder', await waitFor(() => js(`document.querySelector('#modal .sync-state')?.dataset.tone === 'good'`)), await textOf('#modal'));
+    await shot('14-sync-on.png');
+    await click('#sy-close');
+    check('…and the pane shows it', await waitFor(async () => await tone(id) === 'good'), await tone(id));
+
+    const project = Object.values(store.data.projects).find(p => p.name === 'shop');
+    const remote = new SyncManager({ store, manager, dir: path.join(base, 'pc2'), getEnv: async () => process.env }).server().repo(project.sync.id);
+    const pc2 = new SaveStore(path.join(base, 'pc2', 'store.git'));
+    await pc2.init();
+    const desktop = path.join(base, 'desktop');
+    git(base, 'clone', '-q', repo, desktop);
+    /** The second PC takes the latest save point, adds a message and an edit, and saves. */
+    const desktopSaves = async (uuid, prompt, code) => {
+      await pc2.fetch(remote);
+      const [{ oid }] = await pc2.refs('refs/asterism/server/');
+      const prev = await pc2.read(oid);
+      fs.writeFileSync(path.join(desktop, 'cart.js'), code);
+      const cap = await pc2.capture(desktop);
+      const body = Buffer.concat([(await pc2.session(oid, sid)).body, Buffer.from(JSON.stringify({ type: 'user', uuid, message: { role: 'user', content: prompt } }) + '\n')]);
+      const panes = prev.meta.panes.map(p => ({ ...p, lastUuid: uuid, lastPrompt: prompt }));
+      const next = await pc2.commit(cap, { parents: [oid], meta: { ...prev.meta, path: desktop, pc: { id: 'pc2', name: 'desktop' }, at: Date.now(), panes }, sessions: [{ id: sid, body, files: [] }] });
+      cap.discard();
+      await pc2.push(remote, next, `folders/${(await pc2.refs('refs/asterism/server/'))[0].name.split('/').pop()}`);
+    };
+    const hold = () => textOf('.pane-hold .sync-card');
+
+    await desktopSaves('u2', 'add cart tests', 'one\ndesktop\n');
+    powerMonitor.emit('suspend');
+    powerMonitor.emit('resume');
+    check('waking covers the pane with the newer work', await waitFor(async () => /desktop has newer work/.test(await hold())), await hold());
+    check('…showing what the other PC did', /add cart tests/.test(await hold()) && /1 file changed/.test(await hold()), await hold());
+    await shot('15-sync-newer.png');
+    await js(`window.asterism.write(${JSON.stringify(id)}, 'work typed while held\\r')`);
+    await sleep(400);
+    check('…and the pane takes no input', stateOf(id) === 'idle', stateOf(id));
+    await click('.pane-hold [data-choice="remote"]');
+    const paneNow = async () => (await js('window.__asterismTest.state()')).order[0];
+    check('Update restarts the pane on the same conversation', await waitFor(async () => { const n = await paneNow(); return n !== id && stateOf(n) === 'idle' && manager.get(n).status.sessionId === sid; }), await paneNow());
+    const id2 = await paneNow();
+    check('…with the other PC\'s code and messages', fs.readFileSync(path.join(repo, 'cart.js'), 'utf8') === 'one\ndesktop\n' && /add cart tests/.test(fs.readFileSync(transcript(sid), 'utf8')));
+    check('…in the same place, still named and no longer covered', await waitFor(async () => !(await hold())) && manager.get(id2).name === 'cart' && (await js('window.__asterismTest.state()')).order.length === 1);
+    check('…and Claude is told the folder moved', (manager.get(id2).appendSystemPrompt || '').includes(desktop), manager.get(id2).appendSystemPrompt);
+
+    await waitFor(async () => await tone(id2) === 'good');
+    await desktopSaves('u3', 'ship it', 'one\ndesktop again\n');
+    say(sid, 'u4', 'laptop idea');
+    fs.writeFileSync(path.join(repo, 'cart.js'), 'one\nlaptop\n');
+    type(id2, 'done\r');
+    check('a finished turn finds work on both PCs', await waitFor(async () => /changed here and on desktop/.test(await hold())), await hold());
+    check('…and shows both versions', /laptop idea/.test(await hold()) && /ship it/.test(await hold()), await hold());
+    await shot('16-sync-conflict.png');
+    await click('.pane-hold [data-choice="both"]');
+    check('Keep both opens the other version beside this one', await waitFor(async () => (await js('window.__asterismTest.state()')).order.length === 2), (await js('window.__asterismTest.state()')).order);
+    const other = (await js('window.__asterismTest.state()')).order.find(x => x !== id2);
+    check('…in its own worktree', manager.get(other)?.cwd === `${repo}-desktop` && fs.readFileSync(path.join(`${repo}-desktop`, 'cart.js'), 'utf8') === 'one\ndesktop again\n' && fs.readFileSync(path.join(repo, 'cart.js'), 'utf8') === 'one\nlaptop\n', manager.get(other)?.cwd);
+    check('…and both end up saved', await waitFor(async () => await tone(id2) === 'good' && await tone(other) === 'good'), [await tone(id2), await tone(other)]);
+    await shot('17-sync-both.png');
+
+    await click(`.pane[data-id="${id2}"] .pane-btn.sync`);
+    await waitFor(() => js(`!!document.querySelector('#sy-history')`));
+    await click('#sy-history');
+    check('the history lists save points from both PCs', await waitFor(() => js(`(() => { const t = document.querySelector('#modal .completed')?.textContent || ''; return /desktop/.test(t) && /Latest/.test(t); })()`)), await textOf('#modal'));
+    await shot('18-sync-history.png');
+    await click('#sy-close');
+
+    process.env.ASTERISM_FAKE_SSH_ERROR = '# To authenticate, visit: https://login.tailscale.com/a/1';
+    await click('#btn-sync');
+    await waitFor(() => js(`!!document.querySelector('#sy-now:not(:disabled)')`));
+    await click('#sy-now');
+    check('a browser check is explained', await waitFor(() => js(`/"check" to "accept"/.test(document.querySelector('.sync-problem')?.textContent || '')`)), await textOf('#modal'));
+    await shot('19-sync-problem.png');
+    delete process.env.ASTERISM_FAKE_SSH_ERROR;
+    await click('#sy-close');
+    for (const p of [id2, other]) await js(`window.__asterismTest.closePane(${JSON.stringify(p)}, { force: true })`);
+    fs.rmSync(base, { recursive: true, force: true });
   }
 
   // README screenshots: four fake Claude panes in different states, inside a project. No shell

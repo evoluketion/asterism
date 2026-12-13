@@ -1,7 +1,7 @@
 'use strict';
 
 const path = require('path');
-const { app, BrowserWindow, ipcMain, dialog, Notification, clipboard, shell: eShell, Menu, webContents } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Notification, clipboard, shell: eShell, Menu, webContents, powerMonitor } = require('electron');
 const { Store, newProjectId } = require('./store');
 const { createServer } = require('./server');
 const { PaneManager, isDir, sessionSaved } = require('./panes');
@@ -11,6 +11,11 @@ const { readTurns } = require('./transcript');
 const { createToolHandler } = require('./mcp-tools');
 const { detectVariant } = require('./variant');
 const { hardenWebview, loadGuest, wireBrowserGuests } = require('./browser');
+const { SyncManager } = require('./sync');
+const { DEFAULT_ROOT } = require('./tailscale');
+
+/** How long quitting waits for the last save to reach the sync server. */
+const QUIT_SAVE_MS = 8000;
 
 /**
  * An issue-branch build is labelled with its issue number and keeps its own user data. Electron's
@@ -51,6 +56,7 @@ function importPreRenameState() {
 let win = null;
 let store;
 let manager;
+let sync;
 let order = [];
 const screenRequests = new Map();
 let screenSeq = 0;
@@ -124,7 +130,7 @@ function createWindow() {
     if (input.key === 'F12') win.webContents.toggleDevTools();
     if (input.key === 'F11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
   });
-  win.on('focus', () => win.flashFrame(false));
+  win.on('focus', () => { win.flashFrame(false); sync.focus(); });
   win.on('close', e => {
     if (process.env.ASTERISM_TEST) return;
     const busy = manager.list().filter(p => ['working', 'permission', 'question'].includes(p.state));
@@ -156,7 +162,7 @@ function registerIpc() {
     lastSession: store.data.lastSession,
     recentDirs: store.data.recentDirs,
     archive: store.data.archive,
-    defaults: { summaryPrompt: archive.SUMMARY_PROMPT },
+    defaults: { summaryPrompt: archive.SUMMARY_PROMPT, syncRoot: DEFAULT_ROOT, syncUser: require('os').userInfo().username },
     home: require('os').homedir(),
     platform: process.platform,
     version: app.getVersion(),
@@ -165,13 +171,14 @@ function registerIpc() {
   }));
   handle('pane:create', (_e, opts) => {
     // A pane reopened from the completed history is a fresh session given the summary, never a resume.
-    const { context, ...rest } = opts || {};
+    const { context, movedFrom, ...rest } = opts || {};
     if (typeof context === 'string' && context.trim()) Object.assign(rest, { resume: null, appendSystemPrompt: archive.contextPrompt(context) });
+    else if (typeof movedFrom === 'string') rest.appendSystemPrompt = `This conversation was continued from another PC, where the project was at ${movedFrom}. On this PC it is at ${rest.cwd}, so use paths under that folder.`;
     const snap = manager.create(rest);
     if (snap.kind === 'claude' || snap.kind === 'shell') store.addRecentDir(snap.cwd);
     return snap;
   });
-  listen('pane:write', (_e, id, data) => manager.write(id, data));
+  listen('pane:write', (_e, id, data) => { if (!sync.isHeld(id)) manager.write(id, data); });
   listen('pane:resize', (_e, id, cols, rows) => manager.resize(id, cols, rows));
   listen('pane:kill', (_e, id) => manager.kill(id));
   listen('pane:rename', (_e, id, name) => manager.rename(id, name));
@@ -210,7 +217,7 @@ function registerIpc() {
     const id = p.id && store.data.projects[p.id] ? p.id : newProjectId();
     const prev = store.data.projects[id] || {};
     const layout = p.layout !== undefined ? p.layout : (prev.layout || null);
-    store.update({ projects: { ...store.data.projects, [id]: { id, name: p.name.trim(), dir: p.dir.trim(), layout } } });
+    store.update({ projects: { ...store.data.projects, [id]: { ...prev, id, name: p.name.trim(), dir: p.dir.trim(), layout } } });
     store.saveNow();
     return { projects: store.data.projects, id };
   });
@@ -219,6 +226,7 @@ function registerIpc() {
     delete next[id];
     store.update({ projects: next });
     store.dropArchivedForProject(id);
+    sync.forget(id);
     return next;
   });
   // The open panes, saved as you work: as the last session, and into the active project if there is one.
@@ -245,6 +253,22 @@ function registerIpc() {
     const err = await eShell.openPath(dir);
     if (err) console.error(`open folder ${dir}: ${err}`);
   });
+  // Sync failures are shown in place, so they come back as data instead of a rejected call.
+  const handleSync = (ch, fn) => handle(ch, async (_e, ...a) => {
+    try { return { value: await fn(...a), projects: store.data.projects }; } catch (err) { return { error: err.message, kind: err.kind || 'error' }; }
+  });
+  handleSync('sync:state', () => sync.state());
+  handleSync('sync:machines', () => sync.machines());
+  handleSync('sync:connect', server => sync.connect(server || {}));
+  handleSync('sync:projects', () => sync.serverProjects());
+  handleSync('sync:enable', (projectId, remoteId) => sync.enable(projectId, remoteId || null));
+  handleSync('sync:disable', projectId => sync.disable(projectId));
+  handleSync('sync:now', () => sync.sync());
+  handleSync('sync:resolve', (projectId, folder, choice, oid) => sync.resolve(projectId, folder, choice, oid));
+  handleSync('sync:history', (projectId, folder) => sync.history(projectId, folder));
+  handleSync('sync:restore', (projectId, folder, oid) => sync.restore(projectId, folder, oid));
+  listen('sync:activate', (_e, projectId) => sync.activate(projectId || null));
+  listen('sync:closed', (_e, projectId, sessionId) => { if (store.data.projects[projectId]) sync.closed(projectId, sessionId); });
   listen('screen:reply', (_e, reqId, text) => {
     const cb = screenRequests.get(reqId);
     if (cb) { screenRequests.delete(reqId); cb(String(text)); }
@@ -314,6 +338,15 @@ app.whenReady().then(async () => {
   manager.on('status', (id, snap) => send('pane:status', id, snap));
   manager.on('exit', (id, code) => send('pane:exit', id, code));
 
+  sync = new SyncManager({
+    store, manager, dir: path.join(app.getPath('userData'), 'sync'),
+    getEnv: async () => ({ ...shell.claudeEnv(), PATH: await shell.shellPath(store.settings.shell || shell.defaultShell()) }),
+  });
+  sync.on('state', state => send('sync:state', state));
+  sync.start();
+  powerMonitor.on('suspend', () => sync.suspend());
+  powerMonitor.on('resume', () => sync.wake());
+
   registerIpc();
   wireBrowserGuests({ app, getWin: () => win, send });
   createWindow();
@@ -332,7 +365,14 @@ app.on('window-all-closed', () => app.quit());
 
 app.on('will-quit', () => { if (store) { try { store.saveNow(); } catch {} } });
 
-app.on('before-quit', () => {
+let lastSave = null;
+app.on('before-quit', e => {
+  if (sync && !lastSave && !process.env.ASTERISM_TEST && sync.synced(sync.active)) {
+    e.preventDefault();
+    lastSave = Promise.race([sync.sync(), new Promise(r => setTimeout(r, QUIT_SAVE_MS))]).finally(() => app.quit());
+    return;
+  }
+  if (sync) sync.stop();
   for (const ctrl of summaryRuns) ctrl.abort();
   if (store) { try { store.saveNow(); } catch {} }
   if (manager) manager.killAll();
