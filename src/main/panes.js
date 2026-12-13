@@ -47,6 +47,8 @@ class PaneManager extends EventEmitter {
       status: new PaneStatus(kind),
       buf: '', flushTimer: null, alive: true, startTimer: null, earlyInput: '',
     };
+    // Known before Claude's first hook, so the saved layout never loses the conversation in between.
+    if (kind === 'claude' && resume) Object.assign(pane.status, { sessionId: resume, startCwd: cwd });
     this.panes.set(id, pane);
     pane.startTimer = setTimeout(() => this.start(pane, 120, 30), START_FALLBACK_MS);
     this.refreshBranch(pane);
@@ -156,6 +158,14 @@ class PaneManager extends EventEmitter {
     pane.alive = false;
     if (pane.proc) { try { pane.proc.kill(); } catch {} }
     claudeConfig.cleanup(this.runtimeDir, id);
+  }
+
+  /** Closes a pane and waits for its process to end, so nothing writes to its transcript afterwards. */
+  async stop(id, timeoutMs = 4000) {
+    const proc = this.panes.get(id)?.proc;
+    const ended = proc && new Promise(resolve => { proc.onExit(resolve); setTimeout(resolve, timeoutMs); });
+    this.kill(id);
+    await ended;
   }
 
   killAll() {

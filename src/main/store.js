@@ -21,8 +21,11 @@ const DEFAULTS = {
     summaryModel: '',    // empty: Claude's own default model
     prMergeMethod: 'merge', // how the PR panel merges: merge, squash or rebase
   },
-  // id -> { id, name, dir, layout }. The layout (panes, tree, preset) is saved as you work.
+  // id -> { id, name, dir, layout, sync }. The layout (panes, tree, preset) is saved as you work.
+  // `sync` is { id } of the project's repo on the sync server, when it has one.
   projects: {},
+  sync: { pcId: null, server: null }, // server: { nodeId, name, user, root }
+  syncState: {},                      // project id -> folder -> what was last saved and loaded
   lastSession: null,
   recentDirs: [],
   // Completed panes, newest first. Kept apart from projects because project:save rebuilds them.
@@ -66,6 +69,7 @@ class Store {
     } catch {}
     migrateWorkspaces(this.data);
     if (!Array.isArray(this.data.archive)) this.data.archive = [];
+    if (!this.data.sync.pcId) this.data.sync = { ...this.data.sync, pcId: newId('pc') };
     this.saveTimer = null;
   }
 
