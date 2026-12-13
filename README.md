@@ -172,12 +172,48 @@ the laptop and carry on at the desktop. Nothing has to be committed or pushed.
 **Set up once on each PC**
 
 1. Put both PCs and the server on your [Tailscale](https://tailscale.com) network. The server can be
-   any always-on Linux machine with git. Run `tailscale set --ssh` on it.
-2. Tailscale's default SSH rule ("check") asks for a browser sign-in now and then, which stops
-   background saves. In the Tailscale admin console, change the rule for the server to "accept".
+   any always-on machine with git.
+2. Turn on SSH at the server, for [Linux](#a-linux-server) or [Windows](#a-windows-server).
 3. In Asterism click **☁**, pick the server, the user to sign in as and a folder, then **Connect**.
 4. Open a project and click **Sync**. On the second PC, choose **Join** if you already have the
    project there, or **Add to this PC…** if you don't.
+
+#### A Linux server
+
+Run `tailscale set --ssh` on it. Tailscale's default SSH rule ("check") asks for a browser sign-in now
+and then, which stops background saves. In the Tailscale admin console, change the rule for the server
+to "accept".
+
+#### A Windows server
+
+Tailscale's own SSH doesn't run on Windows, so this uses Microsoft's OpenSSH server over Tailscale.
+Install [Git for Windows](https://git-scm.com/download/win), then run this in PowerShell as
+administrator. The last part makes Git Bash the shell for SSH, which git needs:
+
+```powershell
+Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+Set-Service -Name sshd -StartupType Automatic
+Start-Service sshd
+New-ItemProperty -Path "HKLM:\SOFTWARE\OpenSSH" -Name DefaultShell -PropertyType String -Force `
+  -Value "C:\Program Files\Git\bin\bash.exe"
+```
+
+Then let each PC in. On the PC, run `ssh-keygen -t ed25519` if it has no key yet and copy the line in
+`~/.ssh/id_ed25519.pub`. A key with a passphrase must be loaded in your ssh agent. On the server, as
+administrator, paste that line in place of `PUBLIC KEY`:
+
+```powershell
+# If the Windows account is an administrator
+Add-Content "$env:ProgramData\ssh\administrators_authorized_keys" 'PUBLIC KEY'
+icacls.exe "$env:ProgramData\ssh\administrators_authorized_keys" /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F"
+
+# If it is a standard account, signed in as that account
+mkdir -Force "$env:USERPROFILE\.ssh"; Add-Content "$env:USERPROFILE\.ssh\authorized_keys" 'PUBLIC KEY'
+```
+
+In Asterism, **Sign in as** is the Windows account name, which is the name of its folder in `C:\Users`.
+
+#### How it works
 
 **What is saved.** Each folder's code as it is: unpushed commits, staged, unstaged, deleted and
 untracked files. Also the conversation, name and arguments of each Claude pane. Files git ignores,
@@ -297,8 +333,8 @@ More detail is in [docs/DESIGN.md](docs/DESIGN.md).
 ## Troubleshooting
 
 **☁ is red.** Hover it, or click it, for the reason. A merge or rebase in progress has to be finished
-first. "Refused the sign-in" means the user name is wrong, or `tailscale set --ssh` isn't on at the
-server. "Wants a browser sign-in" means the server's SSH rule is still "check".
+first. "Refused the sign-in" means the user name is wrong, `tailscale set --ssh` isn't on at a Linux
+server, or this PC's key isn't on a Windows one. "Wants a browser sign-in" means the server's SSH rule is still "check".
 
 **The pull request panel says gh is missing or not logged in.** Install the
 [GitHub CLI](https://cli.github.com) and run `gh auth login` once. Asterism finds `gh` on the same

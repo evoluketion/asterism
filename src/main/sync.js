@@ -79,8 +79,8 @@ class SyncManager extends EventEmitter {
     return this.makeServer(this.config.server);
   }
 
-  async connect({ nodeId, name, user, root, pcName }) {
-    const server = { nodeId, name, user: String(user || '').trim(), root: String(root || '').trim() };
+  async connect({ nodeId, name, os: system, user, root, pcName }) {
+    const server = { nodeId, name, os: system || '', user: String(user || '').trim(), root: String(root || '').trim() };
     server.root = await this.makeServer(server).connect();
     this.store.update({ sync: { ...this.config, server, pcName: String(pcName || '').trim().slice(0, 40) || this.pcName } });
     this.store.saveNow();

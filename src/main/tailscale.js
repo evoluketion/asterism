@@ -52,11 +52,19 @@ async function readStatus(env) {
   }
 }
 
+/** Tailscale's own SSH server doesn't run on Windows, so a Windows server uses OpenSSH with a key. */
+const isWindows = server => /^windows/i.test(server.os || '');
+
 /** Turns ssh's stderr into something the user can act on. */
-function sshError(text, name) {
+function sshError(text, server) {
+  const { name } = server;
   if (/login\.tailscale\.com/.test(text)) return new SyncError('check', CHECK_HELP);
   if (/host key verification failed|identification has changed/i.test(text)) return new SyncError('hostkey', `${name}'s SSH key changed. Connect to it again in sync settings to trust the new one.`);
-  if (/permission denied|tailnet policy does not permit|failed to look up local user/i.test(text)) return new SyncError('denied', `${name} refused the sign-in. Check the user name, and that "tailscale set --ssh" is on there.`);
+  if (/permission denied|tailnet policy does not permit|failed to look up local user/i.test(text)) {
+    return new SyncError('denied', `${name} refused the sign-in. Check the user name, and that ${isWindows(server) ? 'this PC\'s SSH key is in the server\'s authorized keys' : '"tailscale set --ssh" is on there'}.`);
+  }
+  if (/is not recognized/i.test(text)) return new SyncError('server', `${name} needs Git for Windows, with its bash.exe set as the OpenSSH default shell.`);
+  if (isWindows(server) && /connection refused/i.test(text)) return new SyncError('offline', `${name} isn't accepting SSH. Check that its OpenSSH server (sshd) is running.`);
   if (/timed out|no route to host|connection refused|network is unreachable|connection closed|connection reset|could not resolve/i.test(text)) return new SyncError('offline', `Could not reach ${name}.`);
   return null;
 }
@@ -96,13 +104,13 @@ class TailscaleServer {
 
   watch() { return err => (/login\.tailscale\.com/.test(err) ? new SyncError('check', CHECK_HELP) : null); }
 
-  /** Runs a POSIX shell script on the server and resolves its stdout. */
+  /** Runs a POSIX shell script on the server and resolves its stdout. It goes over stdin because Windows' sshd mangles quotes in a command. */
   async exec(script) {
     const ip = await this.address();
-    const r = await run('ssh', [...this.sshOptions(), '-T', `${this.server.user}@${ip}`, `sh -c ${quotePosix(script)}`],
-      { env: cleanEnv(await this.getEnv()), timeoutMs: EXEC_TIMEOUT_MS, watch: this.watch() })
+    const r = await run('ssh', [...this.sshOptions(), '-T', `${this.server.user}@${ip}`, 'sh -s'],
+      { input: `${script}\n`, env: cleanEnv(await this.getEnv()), timeoutMs: EXEC_TIMEOUT_MS, watch: this.watch() })
       .catch(e => { throw e.code === 'ENOENT' ? new SyncError('nossh', 'ssh is not installed, or not on the PATH.') : e; });
-    if (r.code !== 0) throw sshError(r.err, this.server.name) || new SyncError('server', r.err || `${this.server.name} answered with an error.`);
+    if (r.code !== 0) throw sshError(r.err, this.server) || new SyncError('server', r.err || `${this.server.name} answered with an error.`);
     return r.out.toString('utf8').trim();
   }
 
@@ -137,7 +145,7 @@ class TailscaleServer {
         try { return await fn({ env, watch: self.watch() }); } catch (e) {
           if (e.kind !== 'git') throw e;
           if (/does not appear to be a git repository|not found/i.test(e.message)) throw new SyncError('gone', 'This project is no longer on the server.');
-          throw sshError(e.message, self.server.name) || e;
+          throw sshError(e.message, self.server) || e;
         }
       },
     };

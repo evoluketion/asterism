@@ -34,11 +34,17 @@ test('a signed-out or stopped Tailscale is named', () => {
 });
 
 test('ssh failures are sorted by what fixes them', () => {
-  assert.equal(sshError('# To authenticate, visit: https://login.tailscale.com/a/1', 's').kind, 'check');
-  assert.equal(sshError('me@100.64.0.2: Permission denied (publickey).', 's').kind, 'denied');
-  assert.equal(sshError('Host key verification failed.', 's').kind, 'hostkey');
-  assert.equal(sshError('ssh: connect to host 100.64.0.2 port 22: Connection timed out', 's').kind, 'offline');
-  assert.equal(sshError('something else', 's'), null);
+  const srv = { name: 's' };
+  const win = { name: 's', os: 'windows' };
+  assert.equal(sshError('# To authenticate, visit: https://login.tailscale.com/a/1', srv).kind, 'check');
+  assert.equal(sshError('me@100.64.0.2: Permission denied (publickey).', srv).kind, 'denied');
+  assert.equal(sshError('Host key verification failed.', srv).kind, 'hostkey');
+  assert.equal(sshError('ssh: connect to host 100.64.0.2 port 22: Connection timed out', srv).kind, 'offline');
+  assert.match(sshError('Permission denied (publickey).', srv).message, /tailscale set --ssh/);
+  assert.match(sshError('Permission denied (publickey).', win).message, /authorized keys/);
+  assert.match(sshError('connect to host 100.64.0.2 port 22: Connection refused', win).message, /sshd/);
+  assert.match(sshError("'sh' is not recognized as an internal or external command", win).message, /bash\.exe/);
+  assert.equal(sshError('something else', srv), null);
 });
 
 test('a home path expands on the server and everything else is quoted', () => {

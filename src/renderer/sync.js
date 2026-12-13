@@ -219,7 +219,7 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
         <div style="flex:2"><label>Folder on the server</label><input id="sy-root" spellcheck="false" value="${esc(cur.root || S.defaults.syncRoot)}"></div></div>
         <label>This PC's name, shown on your other PCs</label>
         <input id="sy-pc" maxlength="40" spellcheck="false" value="${esc(pcName)}">
-        <span class="muted">The server needs git, and SSH turned on with <code>tailscale set --ssh</code>.</span>` : '<span class="muted">No other machines found on your tailnet.</span>'}
+        <span class="muted" id="sy-needs"></span>` : '<span class="muted">No other machines found on your tailnet.</span>'}
         <div class="actions">${state.server ? '<button id="sy-keep">Cancel</button>' : ''}<button id="sy-rescan">Look again</button>${machines.length ? '<button id="sy-connect" class="primary">Connect</button>' : ''}</div>`;
     };
 
@@ -255,12 +255,21 @@ export function createSync({ S, api, $, esc, toast, newPane, createProject, show
       const q = s => m.querySelector(s);
       const on = (s, fn) => { if (q(s)) q(s).onclick = fn; };
       for (const [id, v] of Object.entries(typed)) if (v && q(`#${id}`)) q(`#${id}`).value = v;
+      const picked = () => machines?.find(x => x.id === q('#sy-node')?.value);
+      const showNeeds = () => {
+        if (!q('#sy-needs')) return;
+        q('#sy-needs').innerHTML = /^windows/i.test(picked()?.os || '')
+          ? 'A Windows server needs Git for Windows, the OpenSSH server with Git\'s <code>bash.exe</code> as its default shell, and this PC\'s SSH key. The README has the commands.'
+          : 'The server needs git, and SSH turned on with <code>tailscale set --ssh</code>.';
+      };
+      showNeeds();
+      if (q('#sy-node')) q('#sy-node').onchange = showNeeds;
       on('#sy-close', closeModal);
       on('#sy-edit', () => { editing = true; draw(); loadMachines(); });
       on('#sy-keep', () => { editing = false; problem = null; draw(); });
       on('#sy-rescan', () => { machines = null; problem = null; draw(); loadMachines(); });
       on('#sy-connect', async () => {
-        const server = { nodeId: q('#sy-node').value, name: machines.find(x => x.id === q('#sy-node').value)?.name, user: q('#sy-user').value, root: q('#sy-root').value, pcName: q('#sy-pc').value };
+        const server = { nodeId: q('#sy-node').value, name: picked()?.name, os: picked()?.os, user: q('#sy-user').value, root: q('#sy-root').value, pcName: q('#sy-pc').value };
         q('#sy-connect').disabled = true;
         q('#sy-connect').textContent = 'Connecting…';
         const r = await api.sync.connect(server);
